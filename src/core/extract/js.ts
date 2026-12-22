@@ -239,6 +239,17 @@ class JsExtractor extends ScriptBase {
         }
         const decorators = named(n).filter((c) => c.type === 'decorator').map((c) => c.text.slice(1));
         const d = field(n, 'declaration') ?? field(n, 'value');
+        if (n.children.some((c) => c?.type === 'default') && d) {
+          const name = d.type === 'identifier' ? d.text : field(d, 'name')?.text;
+          if (name) (this.facts.exportAs ??= {}).default = name;
+        }
+        for (const clause of named(n)) {
+          if (clause.type !== 'export_clause') continue;
+          for (const s of named(clause)) {
+            const local = field(s, 'name')?.text, as = field(s, 'alias')?.text;
+            if (local && as) (this.facts.exportAs ??= {})[as] = local;
+          }
+        }
         if (!d) return [];
         if (FUNC_EXPR.has(d.type)) { this.functionDecl(d, field(d, 'name')?.text ?? 'default'); return []; }
         if (d.type === 'class_declaration' || d.type === 'class') { this.classDecl(d, undefined, decorators); return []; }
@@ -296,7 +307,7 @@ class JsExtractor extends ScriptBase {
           const c = this.cond(cond);
           const body = this.block(field(n, 'body'));
           const upd = field(n, 'increment');
-          if (upd) body.push(...this.plain(upd, () => this.expr(upd, 'none')));
+          if (upd) body.push(...this.plain(upd, () => this.expr(upd, 'none')).map((s) => ({ ...s, update: true })));
           return { k: 'loop', cond: c.text.replace(/;$/, ''), line, calls: c.calls, body };
         });
         this.scopes.pop();

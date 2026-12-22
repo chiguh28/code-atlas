@@ -13,6 +13,11 @@ const LIBC_WRITES: Record<string, { write: number[]; read: number[] }> = {
   strcpy: { write: [0], read: [1] }, strncpy: { write: [0], read: [1] }, strcat: { write: [0], read: [1] }, strncat: { write: [0], read: [1] },
   sprintf: { write: [0], read: [] }, snprintf: { write: [0], read: [] }, memcmp: { write: [], read: [0, 1] },
 };
+/** ポインタ解析での扱い。ここに無い外部関数は、渡した先を何でも書き換え得るとする(memset の 0 埋めは書き換え扱いにしない) */
+const EXTERNAL_EFFECTS: Record<string, { writes: number[] }> = Object.fromEntries([
+  ...Object.entries(LIBC_WRITES).map(([n, e]) => [n, { writes: n === 'memset' ? [] : e.write }]),
+  ...['printf', 'fprintf', 'puts', 'strlen', 'strcmp', 'strncmp', 'free'].map((n) => [n, { writes: [] }]),
+]);
 
 export function exprText(e: PExpr): string {
   switch (e.k) {
@@ -62,11 +67,26 @@ class Linker {
       this.model.warnings.push(...f.warnings);
     }
     this.model.enumConstants = [...enums];
+    this.mergeInheritedFields();
     // 定義のない extern 変数は、名前ごとの外部変数にする
     for (const f of facts) for (const v of f.variables) {
       if (v.isExtern && !this.symbols.variables(f.file, v.name).items.length) {
         this.model.variables[`extern:${v.name}`] ??= { ...v, id: `extern:${v.name}`, scope: 'global', isPseudo: true };
       }
+    }
+  }
+
+  /** Python/JS/TS: 派生クラスの self.n / this.n は、基底が n を持つなら同じ変数 */
+  private mergeInheritedFields(): void {
+    const own = new Map(this.fieldVars);
+    for (const [key, id] of own) {
+      const [classId, name] = key.split('\n');
+      const base = this.classChain(classId).slice(1).reverse().map((c) => own.get(`${c.id}\n${name}`)).find((x) => x && x !== id);
+      if (!base) continue;
+      const from = this.model.variables[id], to = this.model.variables[base];
+      to.typeName ??= from.typeName;
+      this.fieldVars.delete(key);
+      delete this.model.variables[id];
     }
   }
 
@@ -107,7 +127,7 @@ class Linker {
       for (const [k, v] of Object.entries(f.typeAliases)) aliases.set(k, v);
     }
     const pa = new PointerAnalysis(files, this.symbols, this.model.variables, this.model.functions, structs, aliases, constantName);
-    pa.solve();
+    pa.solve(EXTERNAL_EFFECTS);
     if (pa.incomplete) this.model.warnings.push('ポインタ解析が反復上限に達しました。結果が不完全な可能性があります');
     if (pa.truncatedPointers) this.model.warnings.push(`指し先の候補が ${MAX_TARGETS} 件を超えるポインタが ${pa.truncatedPointers} 件あります。超えた分は省略し、該当する参照には「未解決」を併記します`);
 
@@ -332,7 +352,7 @@ class Linker {
       case 'class': return this.member(b.ids[0], e.name);
       case 'module': {
         const items = [...(b.files ?? [])];
-        const fns = items.map((f) => `${f}#${e.name}`);
+        const fns = items.map((f) => `${f}#${this.symbols.exportedName(f, e.name)}`);
         const fn = fns.filter((x) => this.model.functions[x]);
         if (fn.length) return ref('fn', fn);
         const v = fns.filter((x) => this.model.variables[x]);

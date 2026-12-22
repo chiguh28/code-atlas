@@ -218,7 +218,7 @@ class PyExtractor extends ScriptBase {
           const label = named(c).filter((x) => x.type === 'case_pattern').map((x) => x.text).join(', ');
           return { label, body: this.ctx.inContext('branch', () => this.block(field(c, 'consequence'))) };
         });
-        return [{ k: 'switch', subject: subjects.map((s) => s.text).join(', '), line, calls: r.calls, cases }];
+        return [{ k: 'switch', subject: subjects.map((s) => s.text).join(', '), line, calls: r.calls, cases, exclusive: true }];
       }
       case 'return_statement': case 'raise_statement': {
         const r = this.ctx.collect(() => { for (const c of named(n)) this.expr(c, 'read'); });

@@ -305,7 +305,7 @@ class CExtractor {
             const c = this.cond(cond);
             const body = this.flowOf(field(n, 'body'));
             const upd = field(n, 'update');
-            if (upd) body.push(...this.plain(upd, () => this.expr(upd, 'none')));
+            if (upd) body.push(...this.plain(upd, () => this.expr(upd, 'none')).map((s) => ({ ...s, update: true })));
             return [{ k: 'loop', cond: cond ? c.text : '無限ループ', line, calls: c.calls, body }];
           })];
         } finally {
@@ -464,8 +464,9 @@ export function extractC(file: string, source: string, opts: COptions = {}): Fil
   const tree = parse('c', pre.text);
   try {
     new CExtractor(facts).run(tree.rootNode);
+    facts.warnings.push(...pre.warnings.map((w) => `${file}: ${w}`));
     facts.entries.push(...pre.isrNames.map((name) => ({ name, kind: 'isr' as const, label: `割り込み ${name}` })));
-    for (const m of pre.text.matchAll(/\bCRE_TSK\s*\(\s*(\w+)\s*,\s*\{[^,{}]*,[^,{}]*,\s*&?\s*(\w+)/g)) facts.entries.push({ name: m[2], kind: 'task', label: `CRE_TSK ${m[1]}` });
+    for (const m of pre.code.matchAll(/\bCRE_TSK\s*\(\s*(\w+)\s*,\s*\{[^,{}]*,[^,{}]*,\s*&?\s*(\w+)/g)) facts.entries.push({ name: m[2], kind: 'task', label: `CRE_TSK ${m[1]}` });
     if (/^[ \t]*#[ \t]*if/m.test(source) && !/\.h$/i.test(file)) facts.warnings.push(`${file}: #if の両側を解析しています(ビルド構成は判定しません)`);
     if (tree.rootNode.hasError) {
       let line = -1;

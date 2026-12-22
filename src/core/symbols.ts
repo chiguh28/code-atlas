@@ -122,12 +122,17 @@ export class Symbols {
       if (!n) continue;
       const out: T[] = [];
       for (const t of this.moduleFiles(from, im.module)) {
-        const hit = pick(t, n.imported);
+        const hit = pick(t, this.exportedName(t, n.imported));
         out.push(...(hit.length ? hit : n.imported === 'default' ? pick(t, name) : []));
       }
       return out;
     }
     return undefined;
+  }
+
+  /** 公開名が指す、そのファイル内の名前 */
+  exportedName(file: string, name: string): string {
+    return this.files.get(file)?.exportAs?.[name] ?? name;
   }
 
   functions(from: string, name: string): Resolved<FunctionInfo> {

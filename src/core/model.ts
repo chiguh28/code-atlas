@@ -64,10 +64,12 @@ export interface RawCall {
 }
 export interface Assign { target: string; value: string }
 export type Flow =
-  | { k: 'stmt'; text: string; line: number; calls: number[]; assigns: Assign[] }
+  /** update: for の更新式(continue もここを通る) */
+  | { k: 'stmt'; text: string; line: number; calls: number[]; assigns: Assign[]; update?: boolean }
   | { k: 'if'; cond: string; line: number; calls: number[]; then: Flow[]; else: Flow[] }
   | { k: 'loop'; cond: string; line: number; calls: number[]; body: Flow[]; doWhile?: boolean }
-  | { k: 'switch'; subject: string; line: number; calls: number[]; cases: { label: string; body: Flow[] }[] }
+  /** exclusive: フォールスルーしない(Python の match) */
+  | { k: 'switch'; subject: string; line: number; calls: number[]; cases: { label: string; body: Flow[] }[]; exclusive?: boolean }
   | { k: 'try'; line: number; body: Flow[]; handlers: { label: string; body: Flow[] }[]; final: Flow[] }
   | { k: 'jump'; type: 'return' | 'break' | 'continue' | 'throw' | 'goto'; text: string; line: number; calls: number[] };
 
@@ -85,6 +87,8 @@ export interface FileFacts {
   /** C: 関数形式マクロの本体(展開はせず、参照している変数の警告に使う) */
   macros: { name: string; body: string; loc: Loc }[];
   warnings: string[];
+  /** JS/TS: 公開名 → ファイル内の名前(default export など) */
+  exportAs?: Record<string, string>;
 }
 
 export interface PtrEdge { from: string; to: string; kind: 'address' | 'assign' | 'arg' | 'return' | 'init' | 'load' | 'store'; loc: Loc }

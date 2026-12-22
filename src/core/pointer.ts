@@ -30,6 +30,10 @@ export class PointerAnalysis {
   private queue: number[] = [];
   private queued = new Set<number>();
   private current = -1;
+  /** 何かが代入されたノード */
+  private written = new Set<string>();
+  /** 外部へ渡った(外から呼ばれ得る)関数 */
+  private escaped = new Set<string>();
   private names = new Map<string, { vars: string[]; fns: string[]; alias: boolean }>();
   /** 打ち切った(評価回数の上限に達した) */
   incomplete = false;
@@ -286,6 +290,7 @@ export class PointerAnalysis {
 
   private flow(file: string, to: Place, value: Value, loc: Loc, kind: PtrEdge['kind']): void {
     for (const l of to.locs) {
+      this.written.add(l);
       for (const [t, info] of value.targets) this.add(l, t, { src: info.src, kind }, loc);
       if (value.unknown) this.taint(l);
       if (value.overflow) this.overflowed(l);
@@ -300,15 +305,90 @@ export class PointerAnalysis {
       return;
     }
     this.flow(file, to, this.rval(file, rhs), loc, kind);
-    // 構造体の値コピーはフィールドごとに流す
-    if (rhs.k === 'var' || rhs.k === 'deref' || rhs.k === 'member' || rhs.k === 'index') {
-      for (const dst of to.locs) {
-        const t = this.typeOfNode(dst);
-        if (t.isPointer || !this.structOf(t.typeName)) continue;
-        for (const src of this.lval(file, rhs).locs) this.copyFields(src, dst, loc, 0);
+    // 構造体の値コピーはフィールドごとに流す(戻り値の受け皿 <ret> は型を持たないので常に対象)
+    const dsts = [...to.locs].filter((l) => {
+      if (l.endsWith('.<ret>')) return true;
+      const t = this.typeOfNode(l);
+      return !t.isPointer && !!this.structOf(t.typeName);
+    });
+    if (!dsts.length) return;
+    const src = this.valueNodes(file, rhs);
+    for (const dst of dsts) {
+      for (const s of src.locs) {
+        const t = this.typeOfNode(s);
+        if (!t.isArray && !t.isPointer) this.copyFields(s, dst, loc, 0);
       }
+      // 出所の分からない構造体で上書きされたら、中のポインタも分からない
+      if (src.unknown) this.taintFields(dst, 0);
     }
   }
+  /** 構造体の値を持つ式が、どのノードの中身を表すか */
+  private valueNodes(file: string, e: PExpr): Place {
+    switch (e.k) {
+      case 'var': case 'deref': case 'member': case 'index': return this.lval(file, e);
+      case 'call': {
+        const call = this.currentCalls.get(file)?.[e.call];
+        const t = call && this.callTargets(file, call);
+        return { locs: new Set(t?.ids.map((id) => `${id}.<ret>`)), unknown: !t?.ids.length };
+      }
+      case 'union': {
+        const all = e.es.map((x) => this.valueNodes(file, x));
+        return { locs: new Set(all.flatMap((p) => [...p.locs])), unknown: all.some((p) => p.unknown) };
+      }
+      default: return { locs: new Set(), unknown: false };
+    }
+  }
+  /** 埋め込みの構造体まで含めて、フィールド名を返す(ポインタの先はたどらない) */
+  private fieldNames(node: string): string[] {
+    this.read(`fields:${node}`);
+    const t = this.typeOfNode(node);
+    const own = t.isPointer ? [] : this.structOf(t.typeName)?.map((f) => f.name) ?? [];
+    return [...new Set([...own, ...(this.fields.get(node) ?? [])])];
+  }
+  private taintFields(node: string, depth: number): void {
+    if (depth > DEPTH) return;
+    for (const f of this.fieldNames(node)) {
+      this.addField(node, f);
+      this.taint(`${node}::${f}`);
+      this.taintFields(`${node}::${f}`, depth + 1);
+    }
+  }
+
+  /**
+   * 外部へ渡した値からたどれる範囲は、外で読まれ・呼ばれ・書き換えられる。
+   * 関数は「外から呼ばれる」、書き換えられる場所は「未知の値が入る」とする。
+   */
+  private expose(file: string, args: PExpr[]): void {
+    const seen = new Set<string>();
+    const queue: string[] = [];
+    const push = (n: string) => {
+      if (this.functions[n]) this.escaped.add(n);
+      else if (!seen.has(n)) { seen.add(n); queue.push(n); }
+    };
+    const follow = (node: string) => {
+      this.read(node);
+      for (const t of this.pts.get(node)?.keys() ?? []) push(t);
+    };
+    for (const arg of args) {
+      for (const t of this.rval(file, arg).targets.keys()) push(t);
+      // 構造体の値渡し: 本体は書き換わらないが、中のポインタの先には届く
+      if (arg.k === 'var' || arg.k === 'deref' || arg.k === 'member' || arg.k === 'index') {
+        for (const l of this.lval(file, arg).locs) for (const f of this.fieldNames(l)) follow(`${l}::${f}`);
+      }
+    }
+    for (let i = 0; i < queue.length; i++) {
+      const node = queue[i];
+      follow(node);
+      const fields = this.fieldNames(node);
+      for (const f of fields) {
+        this.addField(node, f);
+        if (node.split('::').length <= DEPTH) push(`${node}::${f}`);
+      }
+      // 構造体そのものではなく、値を持つ場所を未知にする
+      if (!fields.length) this.taint(node);
+    }
+  }
+
   private copyFields(src: string, dst: string, loc: Loc, depth: number): void {
     if (src === dst || depth > DEPTH) return;
     this.read(`fields:${src}`);
@@ -335,17 +415,18 @@ export class PointerAnalysis {
     }
     list.items.forEach((item, i) => {
       const name = item.field ?? struct?.[i]?.name;
-      const child = struct && name ? `${node}::${name}` : node;
-      if (struct && name) this.addField(node, name);
+      // 型が分からなくても、指示子付き({ .p = &x })はフィールドに入れる
+      const member = name && (struct || item.field) ? name : undefined;
+      const child = member ? `${node}::${member}` : node;
+      if (member) this.addField(node, member);
       if (item.value.k === 'list') this.initList(file, child, item.value, loc);
       else this.flow(file, { locs: new Set([child]), unknown: false }, this.rval(file, item.value), loc, 'init');
     });
   }
 
-  solve(): void {
+  solve(externalEffects: Record<string, { writes: number[] }>): void {
     for (const f of this.files) this.currentCalls.set(f.file, f.calls);
     const called = new Set<string>();
-    const escaped = new Set<string>();
     const tasks: (() => void)[] = [];
     for (const f of this.files) {
       for (const a of f.assigns) {
@@ -364,10 +445,18 @@ export class PointerAnalysis {
             c.args.forEach((arg, i) => { if (params[i]) this.assignExpr(f.file, { locs: new Set([params[i]]), unknown: false }, arg, c.loc, 'arg'); });
           }
           if (t.ids.length) return;
-          // 外部関数: &p を渡すと中で書き換わる可能性があり、関数を渡すと外から呼ばれる
-          for (const arg of c.args) {
-            if (arg.k === 'addr') for (const l of this.lval(f.file, arg.e).locs) { if (this.typeOfNode(l).isPointer) this.taint(l); }
-            for (const x of this.rval(f.file, arg).targets.keys()) if (this.functions[x]) escaped.add(x);
+          // 外部関数。動きの分かっている標準関数は、書き換える引数だけを上書き扱いにする
+          const libc = c.callee.k === 'var' ? externalEffects[c.callee.name] : undefined;
+          if (!libc) return this.expose(f.file, c.args);
+          for (const i of libc.writes) {
+            const dst = c.args[i];
+            if (!dst) continue;
+            const value = this.rval(f.file, dst);
+            for (const l of value.targets.keys()) {
+              if (this.functions[l]) continue;
+              this.taintFields(l, 0);
+              if (this.typeOfNode(l).isPointer) this.taint(l);
+            }
           }
         });
       }
@@ -388,13 +477,25 @@ export class PointerAnalysis {
       head = 0;
     };
     drain();
-    // 呼び出し元が分からない関数の引数は、外から何が来るか分からない
-    for (const fn of Object.values(this.functions)) {
-      if (called.has(fn.id) && !escaped.has(fn.id)) continue;
-      for (const p of this.paramsOf(fn.id)) if (p) this.taint(p);
+    // 出所の分からない値: 一度も代入されないグローバル(volatile・レジスタ・外部など)は、外で決まる
+    for (const v of Object.values(this.variables)) {
+      if (v.scope !== 'global' && v.scope !== 'fileStatic' && v.scope !== 'register') continue;
+      if (v.isArray || v.isRegisterBase || v.init !== undefined || this.written.has(v.id) || this.structOf(v.typeName)) continue;
+      this.taint(v.id);
     }
     for (const v of Object.values(this.variables)) if (v.isPseudo && v.isPointer) this.taint(v.id);
-    drain();
+    // 呼び出し元が分からない関数の引数は、外から何が来るか分からない
+    let open = -1;
+    const opened = new Set<string>();
+    while (open !== opened.size) {
+      open = opened.size;
+      for (const fn of Object.values(this.functions)) {
+        if (opened.has(fn.id) || (called.has(fn.id) && !this.escaped.has(fn.id))) continue;
+        opened.add(fn.id);
+        for (const p of this.paramsOf(fn.id)) if (p) this.taint(p);
+      }
+      drain();
+    }
     this.current = -1;
   }
 
