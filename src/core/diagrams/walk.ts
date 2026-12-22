@@ -8,7 +8,29 @@ export interface Visitor {
   open?(kind: 'loop' | 'alt' | 'opt', label: string): void;
   branch?(label: string): void;
   close?(): void;
+  /** 後ろに処理があるのに途中で抜ける */
+  exit?(fnId: string, type: 'return' | 'throw'): void;
   stmt?(fnId: string, s: Flow): void;
+}
+
+type Switch = Extract<Flow, { k: 'switch' }>;
+/** 必ず return / throw で抜ける */
+function leaves(flows: Flow[]): boolean {
+  const last = flows.at(-1);
+  if (!last) return false;
+  if (last.k === 'jump') return last.type === 'return' || last.type === 'throw';
+  return last.k === 'if' && leaves(last.then) && leaves(last.else);
+}
+/** case の実際の流れ(break などで終わらなければ次の case の本体も続けて実行する) */
+function caseBodies(s: Switch): { label: string; body: Flow[] }[] {
+  if (s.exclusive) return s.cases;
+  let next: Flow[] = [];
+  const out = [...s.cases].reverse().map((c) => {
+    const stops = c.body.at(-1)?.k === 'jump' || leaves(c.body);
+    next = stops ? c.body : [...c.body, ...next];
+    return { label: c.label, body: next };
+  });
+  return out.reverse();
 }
 
 /** 呼び出し(または代入)を含まない分岐は図に出さない */
@@ -55,50 +77,72 @@ export function walkCalls(m: ProjectModel, start: string, opts: DiagramOptions, 
         if (sites.length > 1) v.close?.();
       }
     };
-    const list = (flows: Flow[]): void => {
-      for (const s of flows) {
+    /** nested: 分岐やループの中 / followed: この並びの後ろにも呼び出しがある */
+    const list = (flows: Flow[], nested: boolean, followed: boolean): void => {
+      for (let at = 0; at < flows.length; at++) {
+        const s = flows[at];
         if (truncated) return;
+        const rest = flows.slice(at + 1);
+        const after = followed || interesting(m, fnId, rest, wanted);
+        // 後ろに処理があるときは、途中の return も図に出す
+        const shown = after ? (x: Flow) => (x.k === 'jump' && (x.type === 'return' || x.type === 'throw')) || !!wanted?.(x) : wanted;
         switch (s.k) {
-          case 'stmt': case 'jump': v.stmt?.(fnId, s); calls(s.calls); break;
+          case 'stmt': v.stmt?.(fnId, s); calls(s.calls); break;
+          case 'jump':
+            v.stmt?.(fnId, s);
+            calls(s.calls);
+            if (nested && followed && (s.type === 'return' || s.type === 'throw')) v.exit?.(fnId, s.type);
+            break;
           case 'if': {
             calls(s.calls);
             v.stmt?.(fnId, s);
-            const a = interesting(m, fnId, s.then, wanted), b = interesting(m, fnId, s.else, wanted);
+            const early = leaves(s.then) !== leaves(s.else);
+            // 片方が必ず抜けるなら、後ろの処理はもう片方の枠に入れる
+            if (early && interesting(m, fnId, rest, wanted)) {
+              const [gone, stay] = leaves(s.then) ? [s.then, s.else] : [s.else, s.then];
+              v.open?.('alt', leaves(s.then) ? s.cond : `not (${s.cond})`);
+              list(gone, true, true);
+              v.branch?.('それ以外');
+              list([...stay, ...rest], true, followed);
+              v.close?.();
+              return;
+            }
+            const a = interesting(m, fnId, s.then, shown), b = interesting(m, fnId, s.else, shown);
             if (!a && !b) break;
             v.open?.('alt', a ? s.cond : `not (${s.cond})`);
-            list(a ? s.then : s.else);
-            if (a && b) { v.branch?.('それ以外'); list(s.else); }
+            list(a ? s.then : s.else, true, after);
+            if (a && b) { v.branch?.('それ以外'); list(s.else, true, after); }
             v.close?.();
             break;
           }
           case 'loop': {
-            if (!interesting(m, fnId, s.body, wanted) && !s.calls.length) break;
+            if (!interesting(m, fnId, s.body, shown) && !s.calls.length) break;
             v.open?.('loop', s.cond);
             calls(s.calls);
-            list(s.body);
+            list(s.body, true, after);
             v.close?.();
             break;
           }
           case 'switch': {
             calls(s.calls);
             v.stmt?.(fnId, s);
-            const cases = s.cases.filter((c) => interesting(m, fnId, c.body, wanted));
+            const cases = caseBodies(s).filter((c) => interesting(m, fnId, c.body, shown));
             if (!cases.length) break;
             v.open?.('alt', `${s.subject} == ${cases[0].label}`);
-            cases.forEach((c, n) => { if (n) v.branch?.(`${s.subject} == ${c.label}`); list(c.body); });
+            cases.forEach((c, n) => { if (n) v.branch?.(`${s.subject} == ${c.label}`); list(c.body, true, after); });
             v.close?.();
             break;
           }
           case 'try': {
-            list(s.body);
-            for (const h of s.handlers) if (interesting(m, fnId, h.body, wanted)) { v.open?.('opt', h.label); list(h.body); v.close?.(); }
-            list(s.final);
+            list(s.body, nested, after || s.final.length > 0);
+            for (const h of s.handlers) if (interesting(m, fnId, h.body, shown)) { v.open?.('opt', h.label); list(h.body, true, after || s.final.length > 0); v.close?.(); }
+            list(s.final, nested, after);
             break;
           }
         }
       }
     };
-    list(m.flows[fnId] ?? []);
+    list(m.flows[fnId] ?? [], false, false);
     stack.pop();
   };
   visitFn(start);

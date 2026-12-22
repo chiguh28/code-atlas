@@ -148,7 +148,14 @@ export function contextsOf(m: ProjectModel, fnId: string): Set<string> {
         let s = map.get(cur);
         if (!s) map.set(cur, (s = new Set()));
         s.add(`${f.entry.kind}:${f.id}`);
-        for (const c of idx.out.get(cur) ?? []) if (c.calleeId && !seen.has(c.calleeId)) { seen.add(c.calleeId); queue.push(c.calleeId); }
+        for (const c of idx.out.get(cur) ?? []) {
+          if (!c.calleeId || seen.has(c.calleeId)) continue;
+          // 割り込み・タスクを登録先へ渡すだけでは、登録した側の文脈で動くわけではない
+          const kind = m.functions[c.calleeId].entry?.kind;
+          if ((c.via === 'callback' && (kind === 'isr' || kind === 'task')) || (c.via === 'functionPointer' && kind === 'task')) continue;
+          seen.add(c.calleeId);
+          queue.push(c.calleeId);
+        }
       }
     }
     contexts.set(m, map);

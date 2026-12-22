@@ -38,6 +38,7 @@ export function sequenceDiagram(m: ProjectModel, target: DiagramTarget, opts: Di
     open: (kind, label) => { out(`${kind} ${plainText(label)}`); depth++; },
     branch: (label) => { depth--; out(`else ${plainText(label)}`); depth++; },
     close: () => { depth--; out('end'); },
+    exit: (from, type) => { const a = ofFn(from); if (a) out(`Note over ${a}: ${type}(ここで終了)`); },
   }, opts.maxNodes * 3);
   if (r.truncated || dropped) g.truncated = { shown: participants.length, total: participants.length + 1 };
   const notes: string[] = [];
