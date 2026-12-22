@@ -1,6 +1,6 @@
 /** タイミングチャート(順序ベース。横軸は実行時間ではなくステップ) */
 import type { Diagram, Loc, ProjectModel } from '../model';
-import { callersClosure, fnName, Graph, placeName, plainText, withTitle, writes, type DiagramOptions, type DiagramTarget } from './common';
+import { callersClosure, fnName, Graph, placeName, plainText, uniqueName, withTitle, writes, type DiagramOptions, type DiagramTarget } from './common';
 import { walkCalls } from './walk';
 
 type Step = { fn: string; write?: { variableId: string; value: string } };
@@ -23,7 +23,8 @@ function collectSteps(m: ProjectModel, start: string, opts: DiagramOptions, only
     call: (_from, [site]) => { if (site.calleeId) steps.push({ fn: site.calleeId }); },
     ret: (_from, to) => { if (steps.at(-1)!.fn !== to) steps.push({ fn: to }); },
     stmt: (fnId, s) => {
-      if (s.k === 'try') return;
+      // 分岐やループの行は、中の文と重なるので代入文だけを数える
+      if (s.k !== 'stmt' && s.k !== 'jump') return;
       for (const variableId of byLine.get(`${fnId}:${s.line}`) ?? []) {
         const value = s.k === 'stmt' && s.assigns.length === 1 ? s.assigns[0].value : '更新';
         steps.push({ fn: fnId, write: { variableId, value } });
@@ -77,7 +78,7 @@ export function timingDiagram(m: ProjectModel, target: DiagramTarget, opts: Diag
     return y;
   };
   fns.forEach((id, row) => {
-    const y = lane(row, id, `${fnName(m.functions[id])}()`, m.functions[id].loc);
+    const y = lane(row, id, `${uniqueName(m, m.functions[id])}()`, m.functions[id].loc);
     const lo = y + H - 8, hi = y + 8;
     let d = `M ${LEFT} ${lo}`;
     steps.forEach((s, i) => {
@@ -120,7 +121,7 @@ export function timingDiagram(m: ProjectModel, target: DiagramTarget, opts: Diag
     return out;
   };
   fns.forEach((id, k) => {
-    gantt.push(`  section F${k + 1} ${plainText(fnName(m.functions[id]))}`);
+    gantt.push(`  section F${k + 1} ${plainText(uniqueName(m, m.functions[id]))}`);
     ranges((s) => s.fn === id).forEach(([a, b]) => gantt.push(`  実行 :${a}, ${b}`));
   });
   vars.forEach((id, k) => {

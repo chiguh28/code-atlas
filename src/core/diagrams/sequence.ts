@@ -1,6 +1,6 @@
 /** シーケンス図・コミュニケーション図・相互作用概要図 */
 import type { CallSite, Diagram, ProjectModel } from '../model';
-import { fnName, fnNode, Graph, plainText, withTitle, type DiagramOptions, type DiagramTarget } from './common';
+import { fnName, fnNode, Graph, plainText, uniqueName, withTitle, type DiagramOptions, type DiagramTarget } from './common';
 import { walkCalls } from './walk';
 
 export function sequenceDiagram(m: ProjectModel, target: DiagramTarget, opts: DiagramOptions): Diagram {
@@ -18,7 +18,7 @@ export function sequenceDiagram(m: ProjectModel, target: DiagramTarget, opts: Di
   };
   const ofFn = (id: string) => {
     const f = m.functions[id];
-    return byFile ? participant(`file:${f.file}`, f.file, { file: f.file, line: 0, col: 0, endLine: 0, endCol: 0 }) : participant(id, fnName(f), f.loc);
+    return byFile ? participant(`file:${f.file}`, f.file, { file: f.file, line: 0, col: 0, endLine: 0, endCol: 0 }) : participant(id, uniqueName(m, f), f.loc);
   };
   const lines: string[] = [];
   let depth = 1;

@@ -86,6 +86,9 @@ const CLASS_DEFS = [
 
 export const fnShape = (f: FunctionInfo): Shape => (f.entry?.kind === 'isr' ? 'hexagon' : f.entry?.kind === 'task' ? 'stadium' : f.entry?.kind === 'main' ? 'subroutine' : f.isModule ? 'round' : 'box');
 export const fnName = (f: FunctionInfo): string => (f.className ? `${f.className}.${f.name}` : f.name);
+/** 同じ名前の関数がほかにもあるときはファイル名を添える(static の同名関数) */
+export const uniqueName = (m: ProjectModel, f: FunctionInfo): string =>
+  Object.values(m.functions).some((x) => x.id !== f.id && fnName(x) === fnName(f)) ? `${fnName(f)}(${f.file.split('/').pop()})` : fnName(f);
 export const fnLabel = (f: FunctionInfo): string =>
   `${f.entry?.kind === 'isr' ? '«割り込み»\n' : f.entry?.kind === 'task' ? '«タスク»\n' : ''}${fnName(f)}${f.isModule ? '' : f.isMacro ? '（マクロ）' : '()'}\n${f.file}`;
 export const fnNode = (g: Graph, f: FunctionInfo, cls?: string): string => g.node(f.id, fnLabel(f), { shape: fnShape(f), loc: f.loc, cls });

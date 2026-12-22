@@ -113,6 +113,11 @@ describe('図の内容', () => {
     expect(byFile.mermaid).toContain('sensor.c');
     expect(byFile.mermaid).not.toMatch(/participant n\d+ as state_step/);
   });
+  it('同名の static 関数はファイル名で区別し、1行の if の書き込みは1回だけ数える', () => {
+    expect(buildDiagram(c, 'sequence', { functionId: fnId(c, 'main') }).mermaid).toContain('reset(sensor.c)');
+    const t = buildDiagram(c, 'timing', { functionId: fnId(c, 'state_step') });
+    expect(t.svg).not.toContain('>更新<');
+  });
   it('フローチャート: 題に複雑度、分岐', () => {
     const g = buildDiagram(c, 'activity', { functionId: fnId(c, 'state_step') });
     expect(g.title).toContain('複雑度 6');
