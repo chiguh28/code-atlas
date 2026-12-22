@@ -62,3 +62,11 @@ export async function scanRoots(roots: Root[], opts: ScanOptions): Promise<ScanR
   }
   return result;
 }
+
+/** 絶対パスが既定の除外フォルダの中か。ルートより上の名前は見ない */
+export function isExcludedAbs(roots: string[], abs: string): boolean {
+  const rels = roots.map((r) => path.relative(r, abs)).filter((r) => !r.startsWith('..') && !path.isAbsolute(r));
+  // 入れ子のルートは、いちばん近いルートから見る
+  const rel = rels.sort((a, b) => a.length - b.length)[0];
+  return rel !== undefined && isExcluded(rel.split(path.sep).join('/'), []);
+}

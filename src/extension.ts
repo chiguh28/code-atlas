@@ -8,10 +8,15 @@ import { locate, type Located } from './core/locate';
 import type { Diagram, Loc, ProjectModel } from './core/model';
 import type { ProjectOptions } from './core/project';
 import { buildReport } from './core/report';
-import { relName, type Root } from './core/scan';
+import { isExcludedAbs, relName, type Root } from './core/scan';
+import { ChangeQueue } from './core/queue';
 import type { FromWebview } from './protocol';
 
 interface Current { kind: DiagramKind; target: DiagramTarget; depth: number; direction: 'LR' | 'TD'; participants: 'function' | 'file'; diagram: Diagram }
+
+/** 語の直前が `.` か `->`(スプレッドの `...` は除く) */
+const isMember = (doc: vscode.TextDocument, range: vscode.Range): boolean =>
+  /(->|(?<!\.\.)\.)\s*$/.test(doc.lineAt(range.start.line).text.slice(0, range.start.character));
 
 class CodeAtlas implements vscode.Disposable {
   private analyzer: Analyzer;
@@ -20,7 +25,7 @@ class CodeAtlas implements vscode.Disposable {
   private model?: ProjectModel;
   private loading?: Promise<ProjectModel>;
   private current?: Current;
-  private changed = new Set<string>();
+  private changes: ChangeQueue;
   private timer?: NodeJS.Timeout;
   private disposables: vscode.Disposable[] = [];
   private watching = false;
@@ -28,6 +33,7 @@ class CodeAtlas implements vscode.Disposable {
 
   constructor(context: vscode.ExtensionContext) {
     this.analyzer = new Analyzer(path.join(context.extensionPath, 'dist'));
+    this.changes = new ChangeQueue((paths) => this.apply(paths), () => !!this.model && this.analyzer.running);
     this.panel = new DiagramPanel(context.extensionUri, (m) => void this.onWebview(m));
   }
 
@@ -66,13 +72,19 @@ class CodeAtlas implements vscode.Disposable {
       this.watch();
       const started = Date.now();
       let last = 0;
+      // これより前の変更は、読み直しに含まれる
+      this.changes.clear();
       const model = await this.analyzer.scan(roots, this.options(), (done, total) => {
         progress.report({ message: `${done}/${total} ファイル`, increment: ((done - last) / total) * 100 });
         last = done;
       });
       this.log(model, `解析しました: ${model.files.length} ファイル / ${Object.keys(model.functions).length} 関数 / ${((Date.now() - started) / 1000).toFixed(1)} 秒`);
       return (this.model = model);
-    })).finally(() => { this.loading = undefined; });
+    })).finally(() => {
+      this.loading = undefined;
+      // 解析中に来た変更を続けて反映する
+      setTimeout(() => void this.changes.drain(), 0);
+    });
     return this.loading;
   }
 
@@ -96,10 +108,10 @@ class CodeAtlas implements vscode.Disposable {
     // フォルダの追加・削除は拡張子がないので、追加と削除はすべて受ける(中身の判定は解析側)
     const touched = (uri: vscode.Uri, changedOnly = false) => {
       if (uri.scheme !== 'file' || (changedOnly && !languageOf(uri.fsPath))) return;
-      if (/[\\/](node_modules|\.git|dist|build|out|\.venv|venv|__pycache__)[\\/]/.test(uri.fsPath)) return;
-      this.changed.add(uri.fsPath);
+      if (isExcludedAbs(this.roots().map((r) => r.path), uri.fsPath)) return;
+      this.changes.add(uri.fsPath);
       clearTimeout(this.timer);
-      this.timer = setTimeout(() => void this.flush(), 700);
+      this.timer = setTimeout(() => void this.changes.drain(), 700);
     };
     this.disposables.push(
       w, w.onDidChange((u) => touched(u, true)), w.onDidCreate((u) => touched(u)), w.onDidDelete((u) => touched(u)),
@@ -111,10 +123,7 @@ class CodeAtlas implements vscode.Disposable {
     this.model = undefined;
     this.loading = undefined;
   }
-  private async flush(): Promise<void> {
-    if (!this.model || !this.analyzer.running) return;
-    const paths = [...this.changed];
-    this.changed.clear();
+  private async apply(paths: string[]): Promise<void> {
     try {
       this.model = await this.analyzer.update(paths);
       this.log(this.model, `更新を反映しました: ${paths.length} 件`);
@@ -148,7 +157,7 @@ class CodeAtlas implements vscode.Disposable {
     const file = this.relative(editor.document.uri);
     if (!file) return void vscode.window.showInformationMessage('Code Atlas: ワークスペースの外のファイルは解析対象外です');
     if (editor.document.isDirty) void vscode.window.showInformationMessage('Code Atlas: 保存していない変更は図に反映されません');
-    const located = locate(model, file, range.start.line, editor.document.getText(range));
+    const located = locate(model, file, range.start.line, editor.document.getText(range), isMember(editor.document, range));
     if (located.reason) return void vscode.window.showInformationMessage(`Code Atlas: ${located.reason}`);
     return { model, located };
   }
@@ -168,7 +177,7 @@ class CodeAtlas implements vscode.Disposable {
     const editor = vscode.window.activeTextEditor;
     const range = editor?.document.getWordRangeAtPosition(editor.selection.active);
     const file = editor && this.relative(editor.document.uri);
-    if (editor && range && file) located = locate(model, file, range.start.line, editor.document.getText(range));
+    if (editor && range && file) located = locate(model, file, range.start.line, editor.document.getText(range), isMember(editor.document, range));
     const usable = DIAGRAMS.filter((d) => d.needs === 'scope' || (d.needs === 'function' && located.functionId) || (d.needs === 'variable' && located.variableId) || (d.needs === 'any' && (located.functionId || located.variableId)));
     const name = located.functionId ? model.functions[located.functionId].name : located.variableId ? placeName(model, located.variableId) : undefined;
     const picked = await vscode.window.showQuickPick(usable.map((d) => ({ label: d.label, description: d.needs === 'scope' ? 'ワークスペース全体' : name, kind_: d.kind, needs: d.needs })),
@@ -229,7 +238,9 @@ class CodeAtlas implements vscode.Disposable {
     void vscode.window.showInformationMessage(`保存しました: ${uri.fsPath}`);
   }
 
-  private async onWebview(m: FromWebview): Promise<void> {
+  currentDiagram(): Diagram | undefined { return this.current?.diagram; }
+
+  async onWebview(m: FromWebview): Promise<void> {
     try {
       switch (m.type) {
         case 'open': {
@@ -317,6 +328,9 @@ export interface Api {
   showDiagram(kind: DiagramKind, target: DiagramTarget): Promise<void>;
   exportAll(uri?: vscode.Uri, destination?: vscode.Uri): Promise<void>;
   lastRender(): { ok: boolean; error?: string } | undefined;
+  /** 統合テスト用: 表示中の図と、webview からのメッセージの受け口 */
+  currentDiagram(): Diagram | undefined;
+  receive(message: FromWebview): Promise<void>;
 }
 
 export function activate(context: vscode.ExtensionContext): Api {
@@ -338,6 +352,8 @@ export function activate(context: vscode.ExtensionContext): Api {
     showDiagram: (kind, target) => atlas.showDiagram(kind, target),
     exportAll: (uri, destination) => atlas.exportAll(uri, destination),
     lastRender: () => atlas.lastRender,
+    currentDiagram: () => atlas.currentDiagram(),
+    receive: (message) => atlas.onWebview(message),
   };
 }
 
