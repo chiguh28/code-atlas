@@ -93,16 +93,16 @@ class CodeAtlas implements vscode.Disposable {
     if (this.watching) return;
     this.watching = true;
     const w = vscode.workspace.createFileSystemWatcher('**/*');
-    const touched = (uri: vscode.Uri, deleted = false) => {
-      // フォルダの削除は拡張子がないので、削除だけはすべて受ける
-      if (uri.scheme !== 'file' || (!deleted && !languageOf(uri.fsPath))) return;
+    // フォルダの追加・削除は拡張子がないので、追加と削除はすべて受ける(中身の判定は解析側)
+    const touched = (uri: vscode.Uri, changedOnly = false) => {
+      if (uri.scheme !== 'file' || (changedOnly && !languageOf(uri.fsPath))) return;
       if (/[\\/](node_modules|\.git|dist|build|out|\.venv|venv|__pycache__)[\\/]/.test(uri.fsPath)) return;
       this.changed.add(uri.fsPath);
       clearTimeout(this.timer);
       this.timer = setTimeout(() => void this.flush(), 700);
     };
     this.disposables.push(
-      w, w.onDidChange((u) => touched(u)), w.onDidCreate((u) => touched(u)), w.onDidDelete((u) => touched(u, true)),
+      w, w.onDidChange((u) => touched(u, true)), w.onDidCreate((u) => touched(u)), w.onDidDelete((u) => touched(u)),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.reset()),
       vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('codeAtlas')) this.reset(); }),
     );

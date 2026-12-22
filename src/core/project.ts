@@ -46,19 +46,36 @@ export class Project {
       if (!root) continue;
       const file = relName(this.roots, root, abs);
       const rel = path.relative(root.path, abs).split(path.sep).join('/');
-      this.facts.delete(file);
-      this.failures.delete(file);
-      if (!languageOf(abs) || isExcluded(rel, this.opts.exclude)) continue;
+      // いったん取り除く(フォルダの削除・名前変更は、フォルダのパスだけが通知される)
+      for (const map of [this.facts, this.failures]) for (const k of [...map.keys()]) if (k === file || k.startsWith(file + '/')) map.delete(k);
+      if (isExcluded(rel, this.opts.exclude)) continue;
+      let stat;
       try {
-        const big = await tooLarge(abs, this.opts.maxFileSizeKB);
-        if (big) this.failures.set(file, big);
-        else await this.extract(file, abs);
+        stat = await fs.stat(abs);
       } catch {
-        // 削除されたファイル(フォルダごとの削除を含む)
-        for (const k of [...this.facts.keys()]) if (k.startsWith(file + '/')) this.facts.delete(k);
+        continue; // 削除された
       }
+      if (stat.isDirectory()) {
+        const found = await scanRoots([{ name: root.name, path: abs }], this.opts);
+        const inner = [...found.files.map((f) => f.abs)];
+        for (const f of inner) await this.addFile(root, f);
+        for (const s of found.skipped) this.failures.set(`${file}/${s.file}`, s.reason);
+      } else await this.addFile(root, abs);
     }
     return this.model();
+  }
+
+  private async addFile(root: Root, abs: string): Promise<void> {
+    const file = relName(this.roots, root, abs);
+    const rel = path.relative(root.path, abs).split(path.sep).join('/');
+    if (!languageOf(abs) || isExcluded(rel, this.opts.exclude)) return;
+    try {
+      const big = await tooLarge(abs, this.opts.maxFileSizeKB);
+      if (big) this.failures.set(file, big);
+      else await this.extract(file, abs);
+    } catch (e) {
+      this.failures.set(file, (e as Error).message);
+    }
   }
 
   model(): ProjectModel {
