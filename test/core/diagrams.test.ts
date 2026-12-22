@@ -116,7 +116,12 @@ describe('図の内容', () => {
   it('同名の static 関数はファイル名で区別し、1行の if の書き込みは1回だけ数える', () => {
     expect(buildDiagram(c, 'sequence', { functionId: fnId(c, 'main') }).mermaid).toContain('reset(sensor.c)');
     const t = buildDiagram(c, 'timing', { functionId: fnId(c, 'state_step') });
-    expect(t.svg).not.toContain('>更新<');
+    // state_step の g_state への代入は 3 行(うち1行は1行の if)。変化点の丸が 3 個、値はそれぞれ1回
+    const svg = new DOMParser().parseFromString(t.svg!, 'image/svg+xml');
+    const writes = [...t.mermaid.matchAll(/^ {2}(\S+) :milestone, (\d+), \2$/gm)].map((m) => m[1]);
+    expect(writes.filter((v) => v.startsWith('ST＿') || v.startsWith('ST_'))).toEqual(['ST_RUN', 'ST_ERROR', 'ST_IDLE']);
+    const lanes = [...svg.querySelectorAll('circle')].length;
+    expect(lanes).toBe(writes.length);
   });
   it('フローチャート: 題に複雑度、分岐', () => {
     const g = buildDiagram(c, 'activity', { functionId: fnId(c, 'state_step') });
