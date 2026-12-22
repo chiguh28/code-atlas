@@ -13,6 +13,7 @@ VS Code 拡張。開いたルート以下のコードを静的解析し、呼び
 - AC8 外部送信なし・追加インストールなし(オフラインで動く)。.vsix でインストールできる。
 - AC9 1ファイルの解析失敗で全体を止めない。失敗・スキップしたファイルは件数と理由を Output に出す。
 - AC10 Shift_JIS(CP932) のソースも文字化けせず解析する(UTF-8 fatal decode → 失敗時 shift_jis)。
+- AC5 の一括出力は、入口・複雑な関数・グローバル変数ごとの図を種類ごとに30件までとし、超過件数を README に書く(大規模コードで終わらなくなるため)。
 - 対象外(v1): C++、実時間のタイミング、実行ログ取り込み、未使用/循環依存の検出。
 
 ## 2. 構成
@@ -47,6 +48,8 @@ interface Access { variableId: string; functionId?: string; kind: 'read'|'write'
 interface ClassInfo { id; name; file; loc; kind:'class'|'struct'|'union'|'enum'|'interface'; fields; methodIds; bases; uses }
 interface Diagram { title: string; kind: string; mermaid: string; svg?: string; nodes: Record<string, Loc>; warnings: string[]; truncated?: { shown: number; total: number } }
 ```
+補足(実装で追加した項目): CallSite.site(抽出時の呼び出し番号)、Access.field、VariableInfo.init など。指し先が解決できない参照の variableId は `unresolved:<式>`。
+
 id は `file#name`(メソッドは `file#Class.name`、ローカルは `file#func.name`、同名重複は `@line` を付ける)。
 
 ## 4. 解析仕様
@@ -60,9 +63,11 @@ id は `file#name`(メソッドは `file#Class.name`、ローカルは `file#fun
 - タスク: xTaskCreate[Static] / osThreadNew / osThreadCreate / tx_thread_create / OSTaskCreate / pthread_create に渡した関数、ITRON の `TASK name(...)` と CRE_TSK。設定 `codeAtlas.c.taskCreators`。
 - レジスタ: `#define REG (*(volatile T*)0x...)` は scope='register' の変数として扱う。関数形式マクロは中身を展開せず、呼び出しとして扱う。
 - #if の両側を解析する(ビルド構成は判定しない。警告に明記)。
-- extern 宣言は定義へ統合する。
+- extern 宣言は定義へ統合する。定義がワークスペースに無い名前は `extern:名前` の外部変数にする。宣言の無い名前への書き込み(デバイスヘッダの PORTB など)も同じ扱いで残す。
+- 関数形式マクロの中で参照するグローバル/レジスタは図に出ないため、警告に名前を出す。
 ### 4.3 ポインタ解析(pointer.ts)
-- Andersen 型(包含ベース)、フロー/文脈非依存、不動点まで反復。構造体はフィールド別、配列は1要素に縮約。
+- Andersen 型(包含ベース)、フロー/文脈非依存、不動点まで反復(値が変わった所を読む文だけを再評価する作業リスト方式)。
+- 1つのポインタの指し先は64件まで。超えた分は省略し、該当する参照・呼び出しに「未解決(ほかの候補)」を併記して警告する(引数が全体に広がると解析が終わらないため)。pointerPath は参照に近い側の32段まで。構造体はフィールド別、配列は1要素に縮約。
 - 対象: `p=&x` `p=q` `*p=q` `p=*q` 配列→ポインタ、`p->f` `s.f`、実引数→仮引数、戻り値、構造体/配列の初期化子、関数ポインタ(テーブル含む)、キャスト(透過)、malloc 系(行ごとのヒープ対象)。
 - `*p` の読み書きは指し先すべてへの Access にする。指し先が1つで未知の流入がない → certain、それ以外 → possible、空 → unresolved。
 - pointerPath に「アドレス取得 → 代入/引数渡し → 参照」の経路を持たせ、ポインタ参照図の辺にする。
@@ -87,6 +92,8 @@ id は `file#name`(メソッドは `file#Class.name`、ローカルは `file#fun
 | ユースケース / 配置 / プロファイル | 推定の下書き(入口関数、main/ISR/タスク、デコレータ等)。題に「推定・要編集」と必ず出す | flowchart |
 - 深さ `codeAtlas.maxDepth`(既定4)、ノード数 `codeAtlas.maxNodes`(既定150)。超過は truncated に入れ「N/M 件を表示」と図に出す。
 - ラベルは必ずエスケープする。ノード id は n0,n1… の連番(ソース由来の文字を id に使わない)。
+- タイミングは分岐を区別せず、たどった順に並べる(ループは1回)。
+- 「未解決」の参照は読み書き図・ポインタ参照図の両方に件数と場所(先頭8件)を出す。どの変数に当たるか分からないため、グローバル変数の図すべてに出る。
 - 共有変数の注意: 読み書き図で、ISR/タスクと他の文脈の両方から触られ、かつ書き込みがある変数は「共有(競合の可能性)」、さらに volatile でなければ「volatile なし」と表示。
 - 図に「静的解析による推定」の注記を1行入れる。
 
@@ -105,6 +112,6 @@ id は `file#name`(メソッドは `file#Class.name`、ローカルは `file#fun
 ## 8. テスト観点
 - 単体(core): 抽出(言語別)、名前解決(static 同名、extern)、ポインタ(二重ポインタ、引数渡し、構造体フィールド、関数ポインタ表、未知流入で possible)、独自拡張の置換で行列がずれない、Shift_JIS、ISR/タスク検出、状態遷移、複雑度、エスケープ、上限、CSV。
 - 全図の Mermaid を実物の mermaid.parse に通し構文エラー0。
-- 統合: @vscode/test-electron で起動し、fixture を開いてコマンド実行 → webview 生成まで。
+- 統合: @vscode/test-electron でインストール済みの VS Code を専用のユーザーデータ/拡張フォルダで起動し(ダウンロードしない)、fixture を開いてコマンド実行 → webview 生成まで。
 - 出力: 実ブラウザで webview の HTML を開き、PNG/SVG が空でないことを確認。
 - 性能: 生成した C 1,000 ファイル(計20万行程度)の解析時間を計測して記録(目標60秒以内)。

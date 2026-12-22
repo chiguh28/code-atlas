@@ -16,7 +16,8 @@ delete process.env.ELECTRON_RUN_AS_NODE;
 
 await runTests({
   vscodeExecutablePath: exe,
-  extensionDevelopmentPath: root,
+  // ATLAS_EXT で、展開した .vsix の中身を試験できる
+  extensionDevelopmentPath: process.env.ATLAS_EXT ?? root,
   extensionTestsPath: path.join(root, 'test/integration/suite.cjs'),
   extensionTestsEnv: { ATLAS_EXPORT: path.join(run, 'export') },
   launchArgs: [workspace, '--user-data-dir', path.join(run, 'user'), '--extensions-dir', path.join(run, 'ext'), '--disable-extensions', '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes'],
