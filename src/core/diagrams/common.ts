@@ -156,6 +156,22 @@ export function contextsOf(m: ProjectModel, fnId: string): Set<string> {
   return map.get(fnId) ?? new Set(['other']);
 }
 
+export interface AccessIndex { byVar: Map<string, Access[]>; byFn: Map<string, Access[]>; unresolved: Access[] }
+const accessCache = new WeakMap<ProjectModel, AccessIndex>();
+export function accessIndex(m: ProjectModel): AccessIndex {
+  let c = accessCache.get(m);
+  if (c) return c;
+  c = { byVar: new Map(), byFn: new Map(), unresolved: [] };
+  const push = (map: Map<string, Access[]>, k: string, v: Access) => { const a = map.get(k); if (a) a.push(v); else map.set(k, [v]); };
+  for (const a of m.accesses) {
+    push(c.byVar, a.variableId, a);
+    if (a.functionId) push(c.byFn, a.functionId, a);
+    if (a.certainty === 'unresolved') c.unresolved.push(a);
+  }
+  accessCache.set(m, c);
+  return c;
+}
+
 export const writes = (a: Access) => a.kind === 'write' || a.kind === 'readwrite';
 
 /** 割り込み・タスクと他の文脈の両方から触られ、書き込みがある変数 */

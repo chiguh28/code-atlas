@@ -1,28 +1,28 @@
 /** 変数の読み書き図・ポインタ参照図 */
 import type { Access, Diagram, PtrEdge, ProjectModel } from '../model';
 import { rootOf } from '../pointer';
-import { fnNode, Graph, placeLoc, placeName, sharedState, type DiagramOptions, type DiagramTarget } from './common';
+import { accessIndex, fnNode, Graph, placeLoc, placeName, sharedState, type DiagramOptions, type DiagramTarget } from './common';
 
 const RED = 'stroke:#d32f2f,stroke-width:2px', BLUE = 'stroke:#1976d2,stroke-width:2px', GRAY = 'stroke:#757575';
 const KIND = { read: '読', write: '書', readwrite: '読み書き', address: 'アドレス取得' } as const;
 const EDGE: Record<PtrEdge['kind'], string> = { address: 'アドレス取得', assign: '代入', arg: '引数', return: '戻り値', init: '初期化', load: '読み出し', store: 'ポインタ書込' };
 
-/** 行き先が分からないポインタ経由の書き込み(どの変数に当たるか分からないので、黙って省かない) */
+/** 行き先が分からないポインタ経由の参照(どの変数に当たるか分からないので、黙って省かない) */
 function unresolvedWrites(m: ProjectModel, g: Graph, variableId: string, to: string): void {
   const v = m.variables[variableId];
   if (!v || v.scope === 'local' || v.scope === 'param') return;
-  const list = m.accesses.filter((a) => a.certainty === 'unresolved' && a.kind !== 'read' && /\.[ch]$/i.test(a.loc.file) && /\.[ch]$/i.test(v.file));
+  const list = accessIndex(m).unresolved.filter((a) => a.certainty === 'unresolved' && /\.[ch]$/i.test(a.loc.file) && /\.[ch]$/i.test(v.file));
   if (!list.length) return;
   const lines = list.slice(0, 8).map((a) => `${a.variableId.slice(11)} (${a.loc.file}:${a.loc.line + 1})`);
   if (list.length > 8) lines.push(`ほか ${list.length - 8} 件`);
-  const n = g.node('unresolved', `未解決のポインタ書き込み ${list.length} 件\n${lines.join('\n')}`, { cls: 'unresolved', loc: list[0].loc });
+  const n = g.node('unresolved', `未解決のポインタアクセス ${list.length} 件\n${lines.join('\n')}`, { cls: 'unresolved', loc: list[0].loc });
   g.edge(n, to, '当たる可能性を否定できない', { dashed: true, style: GRAY });
 }
 
 export function accessDiagram(m: ProjectModel, target: DiagramTarget, opts: DiagramOptions): Diagram {
   const id = target.variableId!;
   const v = m.variables[id];
-  const list = m.accesses.filter((a) => a.variableId === id);
+  const list = accessIndex(m).byVar.get(id) ?? [];
   const g = new Graph();
   const marks = sharedState(m, id, list);
   const attrs = [v.type, v.isVolatile ? 'volatile' : ''].filter(Boolean).join(' ');

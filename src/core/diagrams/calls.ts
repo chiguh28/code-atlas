@@ -1,6 +1,6 @@
 /** 呼び出しグラフ・影響範囲 */
 import type { CallSite, Diagram, ProjectModel } from '../model';
-import { callIndex, fnName, fnNode, Graph, placeLoc, placeName, writes, type DiagramOptions, type DiagramTarget } from './common';
+import { accessIndex, callIndex, fnName, fnNode, Graph, placeLoc, placeName, writes, type DiagramOptions, type DiagramTarget } from './common';
 
 const VIA: Record<CallSite['via'], string> = { direct: '', method: '', functionPointer: '関数ポインタ', callback: 'コールバック' };
 
@@ -70,10 +70,10 @@ export function impact(m: ProjectModel, target: DiagramTarget, opts: DiagramOpti
   const next = (key: string): { to: string; label: string; dashed: boolean }[] => {
     if (key.startsWith('v:')) {
       const id = key.slice(2);
-      return m.accesses.filter((a) => a.variableId === id && a.functionId && a.kind !== 'write').map((a) => ({ to: a.functionId!, label: a.kind === 'address' ? 'アドレス取得' : '読む', dashed: a.certainty !== 'certain' }));
+      return (accessIndex(m).byVar.get(id) ?? []).filter((a) => a.functionId && a.kind !== 'write').map((a) => ({ to: a.functionId!, label: a.kind === 'address' ? 'アドレス取得' : '読む', dashed: a.certainty !== 'certain' }));
     }
     const callers = (idx.in.get(key) ?? []).map((c) => ({ to: c.callerId, label: '呼び出し元', dashed: c.certainty !== 'certain' }));
-    const written = m.accesses.filter((a) => a.functionId === key && writes(a) && global(a.variableId)).map((a) => ({ to: `v:${a.variableId}`, label: '書く', dashed: a.certainty !== 'certain' }));
+    const written = (accessIndex(m).byFn.get(key) ?? []).filter((a) => writes(a) && global(a.variableId)).map((a) => ({ to: `v:${a.variableId}`, label: '書く', dashed: a.certainty !== 'certain' }));
     return [...callers, ...written];
   };
   const rootKey = target.variableId ? `v:${target.variableId}` : target.functionId!;

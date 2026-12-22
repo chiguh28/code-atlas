@@ -1,7 +1,7 @@
 /** FileFacts[] → ProjectModel(名前解決・呼び出し・変数アクセス) */
 import type { Access, AccessKind, CallSite, ClassInfo, FieldInfo, FileFacts, FunctionInfo, Loc, PExpr, ProjectModel, RawCall, VariableInfo, Certainty, Dependency } from './model';
 import { Symbols } from './symbols';
-import { PointerAnalysis, rootOf, fieldOf } from './pointer';
+import { PointerAnalysis, rootOf, fieldOf, MAX_TARGETS } from './pointer';
 import { globToRegExp } from './glob';
 
 export interface LinkOptions { isrPatterns?: string[]; taskCreators?: string[] }
@@ -108,7 +108,8 @@ class Linker {
     }
     const pa = new PointerAnalysis(files, this.symbols, this.model.variables, this.model.functions, structs, aliases, constantName);
     pa.solve();
-    if (pa.iterations >= 50) this.model.warnings.push('ポインタ解析が反復上限に達しました。結果が不完全な可能性があります');
+    if (pa.incomplete) this.model.warnings.push('ポインタ解析が反復上限に達しました。結果が不完全な可能性があります');
+    if (pa.truncatedPointers) this.model.warnings.push(`指し先の候補が ${MAX_TARGETS} 件を超えるポインタが ${pa.truncatedPointers} 件あります。超えた分は省略し、該当する参照には「未解決」を併記します`);
 
     for (const f of files) {
       for (const a of f.accesses) this.cAccess(pa, f.file, a.fn, a.expr, a.kind, a.loc);
@@ -200,7 +201,8 @@ class Linker {
       this.addAccess({ variableId: `unresolved:${exprText(expr)}`, functionId, kind, via: 'pointer', certainty: 'unresolved', loc, pointerPath: bases });
       return;
     }
-    const certainty: Certainty = locs.length === 1 && !place.unknown ? 'certain' : 'possible';
+    const certainty: Certainty = locs.length === 1 && !place.unknown && !place.overflow ? 'certain' : 'possible';
+    if (place.overflow) this.addAccess({ variableId: `unresolved:${exprText(expr)}(ほかの候補)`, functionId, kind, via: 'pointer', certainty: 'unresolved', loc, pointerPath: bases });
     for (const l of locs) {
       const base = bases.find((b) => this.pointsOf(pa, b, l)) ?? bases[0];
       const target = base ? this.pointsOf(pa, base, l) : undefined;
@@ -221,8 +223,9 @@ class Linker {
     const base = { callerId: c.fn, loc: c.loc, order: c.order, context: c.context, site: `${file}:${index}`, calleeText: c.name };
     const isPointer = t.via === 'functionPointer' || c.callee.k !== 'var';
     if (t.ids.length) {
-      const certainty: Certainty = t.ids.length === 1 && !t.unknown ? 'certain' : 'possible';
+      const certainty: Certainty = t.ids.length === 1 && !t.unknown && !t.overflow ? 'certain' : 'possible';
       for (const calleeId of t.ids) this.model.calls.push({ ...base, calleeId, via: isPointer ? 'functionPointer' : 'direct', certainty });
+      if (t.overflow) this.model.calls.push({ ...base, calleeText: `${c.name}(ほかの候補)`, via: 'functionPointer', certainty: 'unresolved' });
     } else {
       this.model.calls.push({ ...base, via: isPointer ? 'functionPointer' : 'direct', certainty: 'unresolved' });
     }

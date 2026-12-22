@@ -5,11 +5,16 @@
 import type { FileFacts, FunctionInfo, Loc, PExpr, PtrEdge, RawCall, VariableInfo, FieldInfo } from './model';
 import type { Symbols } from './symbols';
 
-export interface Value { targets: Map<string, { src?: string; kind: PtrEdge['kind'] }>; unknown: boolean }
-export interface Place { locs: Set<string>; unknown: boolean }
-export interface CallTargets { ids: string[]; via: 'direct' | 'functionPointer'; unknown: boolean }
+/** overflow: 候補が多すぎて一部を落とした */
+export interface Value { targets: Map<string, { src?: string; kind: PtrEdge['kind'] }>; unknown: boolean; overflow?: boolean }
+export interface Place { locs: Set<string>; unknown: boolean; overflow?: boolean }
+export interface CallTargets { ids: string[]; via: 'direct' | 'functionPointer'; unknown: boolean; overflow?: boolean }
 
 const DEPTH = 4;
+/** 1つのポインタが持つ指し先の上限(超えた分は省略して「未解決」を併記する) */
+export const MAX_TARGETS = 64;
+const MAX_SOURCES = 8;
+const MAX_PATH = 32;
 export const rootOf = (node: string): string => { const i = node.indexOf('::'); return i < 0 ? node : node.slice(0, i); };
 export const fieldOf = (node: string): string | undefined => { const i = node.indexOf('::'); return i < 0 ? undefined : node.slice(i + 2).replace(/::/g, '.'); };
 const empty = (unknown = false): Value => ({ targets: new Map(), unknown });
@@ -19,8 +24,26 @@ export class PointerAnalysis {
   private unknown = new Set<string>();
   private fields = new Map<string, Set<string>>();
   private heapTypes = new Map<string, string>();
-  private changed = false;
-  iterations = 0;
+  private overflow = new Set<string>();
+  /** ノード → それを読んだ文。値が変わった文だけを評価し直す */
+  private readers = new Map<string, Set<number>>();
+  private queue: number[] = [];
+  private queued = new Set<number>();
+  private current = -1;
+  private names = new Map<string, { vars: string[]; fns: string[]; alias: boolean }>();
+  /** 打ち切った(評価回数の上限に達した) */
+  incomplete = false;
+  get truncatedPointers(): number { return this.overflow.size; }
+
+  private read(key: string): void {
+    if (this.current < 0) return;
+    let s = this.readers.get(key);
+    if (!s) this.readers.set(key, (s = new Set()));
+    s.add(this.current);
+  }
+  private notify(key: string): void {
+    for (const i of this.readers.get(key) ?? []) if (!this.queued.has(i)) { this.queued.add(i); this.queue.push(i); }
+  }
 
   constructor(
     private files: FileFacts[],
@@ -54,6 +77,12 @@ export class PointerAnalysis {
   // ---- 名前 ----
   /** 式中の識別子を、変数の id(複数あり得る)か関数の id にする */
   resolveName(file: string, e: { name: string; id?: string }): { vars: string[]; fns: string[]; alias: boolean } {
+    const key = `${file}\n${e.name}\n${e.id ?? ''}`;
+    let r = this.names.get(key);
+    if (!r) this.names.set(key, (r = this.lookupName(file, e)));
+    return r;
+  }
+  private lookupName(file: string, e: { name: string; id?: string }): { vars: string[]; fns: string[]; alias: boolean } {
     let id = e.id;
     let name = e.name;
     if (id) {
@@ -86,12 +115,14 @@ export class PointerAnalysis {
       case 'deref': {
         const v = this.rval(file, e.e, depth + 1);
         out.unknown = v.unknown;
+        out.overflow = v.overflow;
         for (const t of v.targets.keys()) if (!this.functions[t]) out.locs.add(t);
         break;
       }
       case 'member': {
         const b = this.lval(file, e.e, depth + 1);
         out.unknown = b.unknown;
+        out.overflow = b.overflow;
         for (const l of b.locs) {
           if (l.split('::').length > DEPTH) { out.locs.add(l); continue; }
           out.locs.add(`${l}::${e.name}`);
@@ -105,12 +136,14 @@ export class PointerAnalysis {
         if (b.locs.size && arrays.length === b.locs.size) return b;
         const v = this.rval(file, e.e, depth + 1);
         out.unknown = v.unknown || b.unknown;
+        out.overflow = v.overflow || b.overflow;
         for (const t of v.targets.keys()) if (!this.functions[t]) out.locs.add(t);
         break;
       }
       default: {
         const v = this.rval(file, e, depth + 1);
         out.unknown = v.unknown;
+        out.overflow = v.overflow;
         v.targets.forEach((_, t) => out.locs.add(t));
       }
     }
@@ -128,12 +161,16 @@ export class PointerAnalysis {
   private addField(node: string, name: string): void {
     let s = this.fields.get(node);
     if (!s) this.fields.set(node, (s = new Set()));
+    if (s.has(name)) return;
     s.add(name);
+    this.notify(`fields:${node}`);
   }
 
   /** ノードに入っている値(指し先) */
   private content(node: string, out: Value, kind: PtrEdge['kind']): void {
+    this.read(node);
     for (const t of this.pts.get(node)?.keys() ?? []) if (!out.targets.has(t)) out.targets.set(t, { src: node, kind });
+    if (this.overflow.has(node)) out.overflow = true;
     if (this.unknown.has(node)) out.unknown = true;
   }
 
@@ -165,6 +202,7 @@ export class PointerAnalysis {
         const via = this.viaPointer(file, e.e);
         p.locs.forEach((l) => out.targets.set(l, { src: via, kind: 'address' }));
         out.unknown = p.unknown;
+        out.overflow = p.overflow;
         break;
       }
       case 'deref': case 'member': case 'index': {
@@ -173,9 +211,11 @@ export class PointerAnalysis {
           const inner = this.rval(file, e.e, depth + 1);
           for (const [t, info] of inner.targets) if (this.functions[t]) out.targets.set(t, info);
           if (inner.unknown) out.unknown = true;
+          if (inner.overflow) out.overflow = true;
         }
         const p = this.lval(file, e, depth + 1);
         if (p.unknown) out.unknown = true;
+        if (p.overflow) out.overflow = true;
         for (const l of p.locs) {
           if (this.typeOfNode(l).isArray && e.k === 'member') out.targets.set(l, { kind: 'address' });
           else this.content(l, out, 'load');
@@ -195,6 +235,7 @@ export class PointerAnalysis {
         if (!call) return empty(true);
         const t = this.callTargets(file, call);
         if (!t.ids.length) out.unknown = true;
+        if (t.overflow) out.overflow = true;
         for (const id of t.ids) this.content(`${id}.<ret>`, out, 'return');
         break;
       }
@@ -206,6 +247,7 @@ export class PointerAnalysis {
   private merge(a: Value, b: Value): void {
     b.targets.forEach((v, k) => { if (!a.targets.has(k)) a.targets.set(k, v); });
     a.unknown ||= b.unknown;
+    a.overflow ||= b.overflow;
   }
 
   private currentCalls = new Map<string, RawCall[]>();
@@ -218,29 +260,37 @@ export class PointerAnalysis {
       if (!r.vars.length) return { ids: [], via: 'direct', unknown: true };
     }
     const v = this.rval(file, c);
-    return { ids: [...v.targets.keys()].filter((t) => this.functions[t]), via: 'functionPointer', unknown: v.unknown };
+    const ids = [...v.targets.keys()].filter((t) => this.functions[t]);
+    return { ids: ids.slice(0, MAX_TARGETS), via: 'functionPointer', unknown: v.unknown, overflow: v.overflow || ids.length > MAX_TARGETS };
   }
 
   // ---- 制約の適用 ----
   private add(node: string, target: string, info: { src?: string; kind: PtrEdge['kind'] }, loc: Loc): void {
     let m = this.pts.get(node);
     if (!m) this.pts.set(node, (m = new Map()));
-    let list = m.get(target);
-    if (!list) { m.set(target, (list = [])); this.changed = true; }
-    const src = info.src === node ? undefined : info.src;
     if (info.src === node) return;
-    if (!list.some((p) => p.src === src)) list.push({ src, kind: info.kind, loc });
+    let list = m.get(target);
+    if (!list) {
+      if (m.size >= MAX_TARGETS) return this.overflowed(node);
+      m.set(target, (list = []));
+      this.notify(node);
+    }
+    if (list.length < MAX_SOURCES && !list.some((p) => p.src === info.src)) list.push({ src: info.src, kind: info.kind, loc });
+  }
+  private overflowed(node: string): void {
+    if (!this.overflow.has(node)) { this.overflow.add(node); this.notify(node); }
   }
   private taint(node: string): void {
-    if (!this.unknown.has(node)) { this.unknown.add(node); this.changed = true; }
+    if (!this.unknown.has(node)) { this.unknown.add(node); this.notify(node); }
   }
 
   private flow(file: string, to: Place, value: Value, loc: Loc, kind: PtrEdge['kind']): void {
     for (const l of to.locs) {
       for (const [t, info] of value.targets) this.add(l, t, { src: info.src, kind }, loc);
       if (value.unknown) this.taint(l);
+      if (value.overflow) this.overflowed(l);
       const type = this.typeOfNode(l);
-      if (type.typeName) for (const t of value.targets.keys()) if (t.startsWith('heap@') && !this.heapTypes.has(t)) { this.heapTypes.set(t, type.typeName); this.changed = true; }
+      if (type.typeName) for (const t of value.targets.keys()) if (t.startsWith('heap@') && !this.heapTypes.has(t)) { this.heapTypes.set(t, type.typeName); this.notify(t); }
     }
   }
 
@@ -261,7 +311,10 @@ export class PointerAnalysis {
   }
   private copyFields(src: string, dst: string, loc: Loc, depth: number): void {
     if (src === dst || depth > DEPTH) return;
+    this.read(`fields:${src}`);
     for (const f of this.fields.get(src) ?? []) {
+      this.read(`${src}::${f}`);
+      if (this.overflow.has(`${src}::${f}`)) this.overflowed(`${dst}::${f}`);
       const s = `${src}::${f}`, d = `${dst}::${f}`;
       this.addField(dst, f);
       for (const t of this.pts.get(s)?.keys() ?? []) this.add(d, t, { src: s, kind: 'assign' }, loc);
@@ -293,39 +346,56 @@ export class PointerAnalysis {
     for (const f of this.files) this.currentCalls.set(f.file, f.calls);
     const called = new Set<string>();
     const escaped = new Set<string>();
-    do {
-      this.changed = false;
-      this.iterations++;
-      for (const f of this.files) {
-        for (const a of f.assigns) {
-          const to = a.lhs.k === 'var' && a.lhs.id?.endsWith('.<ret>') ? { locs: new Set([a.lhs.id]), unknown: false } : this.lval(f.file, a.lhs);
+    const tasks: (() => void)[] = [];
+    for (const f of this.files) {
+      for (const a of f.assigns) {
+        tasks.push(() => {
+          const ret = a.lhs.k === 'var' && a.lhs.id?.endsWith('.<ret>');
+          const to = ret ? { locs: new Set([(a.lhs as { id: string }).id]), unknown: false } : this.lval(f.file, a.lhs);
           this.assignExpr(f.file, to, a.rhs, a.loc, a.via === 'init' ? 'init' : a.via === 'return' ? 'return' : to.locs.size && a.lhs.k !== 'var' ? 'store' : 'assign');
-        }
-        for (const c of f.calls) {
+        });
+      }
+      for (const c of f.calls) {
+        tasks.push(() => {
           const t = this.callTargets(f.file, c);
           for (const id of t.ids) {
             called.add(id);
             const params = this.paramsOf(id);
             c.args.forEach((arg, i) => { if (params[i]) this.assignExpr(f.file, { locs: new Set([params[i]]), unknown: false }, arg, c.loc, 'arg'); });
           }
-          if (!t.ids.length) {
-            // 外部関数: &p を渡すと中で書き換わる可能性があり、関数を渡すと外から呼ばれる
-            for (const arg of c.args) {
-              if (arg.k === 'addr') for (const l of this.lval(f.file, arg.e).locs) { if (this.typeOfNode(l).isPointer) this.taint(l); }
-              for (const x of this.rval(f.file, arg).targets.keys()) if (this.functions[x]) escaped.add(x);
-            }
+          if (t.ids.length) return;
+          // 外部関数: &p を渡すと中で書き換わる可能性があり、関数を渡すと外から呼ばれる
+          for (const arg of c.args) {
+            if (arg.k === 'addr') for (const l of this.lval(f.file, arg.e).locs) { if (this.typeOfNode(l).isPointer) this.taint(l); }
+            for (const x of this.rval(f.file, arg).targets.keys()) if (this.functions[x]) escaped.add(x);
           }
-        }
+        });
       }
-      // 呼び出し元が分からない関数の引数は、外から何が来るか分からない
-      if (!this.changed) {
-        for (const fn of Object.values(this.functions)) {
-          if (called.has(fn.id) && !escaped.has(fn.id)) continue;
-          for (const p of this.paramsOf(fn.id)) if (p) this.taint(p);
-        }
-        for (const v of Object.values(this.variables)) if (v.isPseudo && v.isPointer) this.taint(v.id);
+    }
+    tasks.forEach((_, i) => { this.queue.push(i); this.queued.add(i); });
+    const budget = tasks.length * 200 + 10000;
+    let steps = 0, head = 0;
+    const drain = () => {
+      while (head < this.queue.length) {
+        if (++steps > budget) { this.incomplete = true; return; }
+        const i = this.queue[head++];
+        this.queued.delete(i);
+        this.current = i;
+        tasks[i]();
       }
-    } while (this.changed && this.iterations < 50);
+      this.current = -1;
+      this.queue = [];
+      head = 0;
+    };
+    drain();
+    // 呼び出し元が分からない関数の引数は、外から何が来るか分からない
+    for (const fn of Object.values(this.functions)) {
+      if (called.has(fn.id) && !escaped.has(fn.id)) continue;
+      for (const p of this.paramsOf(fn.id)) if (p) this.taint(p);
+    }
+    for (const v of Object.values(this.variables)) if (v.isPseudo && v.isPointer) this.taint(v.id);
+    drain();
+    this.current = -1;
   }
 
   private params?: Map<string, string[]>;
@@ -375,7 +445,8 @@ export class PointerAnalysis {
     while (queue.length) {
       const { chain, want } = queue.shift()!;
       for (const prov of this.pts.get(chain[0])?.get(want) ?? []) {
-        if (!prov.src) return [target, ...chain];
+        // 長い経路は、参照に近い側を残して切り詰める
+        if (!prov.src || chain.length >= MAX_PATH) return [target, ...chain];
         if (seen.has(prov.src)) continue;
         seen.add(prov.src);
         // &p->f で作った指し先は、元のポインタでは f を除いた形になっている

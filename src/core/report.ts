@@ -1,6 +1,6 @@
 /** 設計資料の一括出力(ファイルの内容を作る。画像化は webview が行う) */
 import type { Diagram, ProjectModel } from './model';
-import { buildDiagram, DEFAULT_OPTIONS, fnName, inScope, placeName, writes, type DiagramKind, type DiagramOptions, type DiagramTarget } from './diagrams';
+import { accessIndex, buildDiagram, callIndex, DEFAULT_OPTIONS, fnName, inScope, placeName, writes, type DiagramKind, type DiagramOptions, type DiagramTarget } from './diagrams';
 
 export interface ReportDiagram { name: string; diagram: Diagram }
 export interface Report { files: { path: string; content: string }[]; diagrams: ReportDiagram[] }
@@ -25,8 +25,8 @@ export function functionRows(m: ProjectModel, scope?: string): (string | number)
   const fns = Object.values(m.functions).filter((f) => inScope(f.file, scope) && !f.isModule);
   return [['関数', 'ファイル', '行', '引数', '複雑度', '呼ぶ数', '呼ばれる数', '種別'], ...fns.map((f) => [
     fnName(f), f.file, f.loc.line + 1, f.params.map((p) => (p.type ? `${p.type} ${p.name}` : p.name)).join(', '), f.complexity,
-    new Set(m.calls.filter((c) => c.callerId === f.id).map((c) => c.calleeId ?? c.calleeText)).size,
-    new Set(m.calls.filter((c) => c.calleeId === f.id).map((c) => c.callerId)).size,
+    new Set((callIndex(m).out.get(f.id) ?? []).map((c) => c.calleeId ?? c.calleeText)).size,
+    new Set((callIndex(m).in.get(f.id) ?? []).map((c) => c.callerId)).size,
     f.isMacro ? 'マクロ' : f.entry ? f.entry.label : f.isStatic ? 'static' : f.className ? 'メソッド' : '関数',
   ])];
 }
@@ -34,7 +34,7 @@ export function functionRows(m: ProjectModel, scope?: string): (string | number)
 export function globalRows(m: ProjectModel, scope?: string): (string | number)[][] {
   const vars = Object.values(m.variables).filter((v) => inScope(v.file, scope) && (v.scope === 'global' || v.scope === 'fileStatic' || v.scope === 'register') && !v.aliasOf);
   return [['変数', 'ファイル', '型', 'volatile', '書く関数', '読む関数', '確実', '可能性'], ...vars.map((v) => {
-    const list = m.accesses.filter((a) => a.variableId === v.id);
+    const list = accessIndex(m).byVar.get(v.id) ?? [];
     const names = (pick: (a: (typeof list)[number]) => boolean) => [...new Set(list.filter(pick).map((a) => (a.functionId ? fnName(m.functions[a.functionId]) : '(初期化子)')))].join(' ');
     return [placeName(m, v.id), v.file, v.type ?? '', v.isVolatile ? 'volatile' : '', names(writes), names((a) => a.kind === 'read' || a.kind === 'readwrite'),
       list.filter((a) => a.certainty === 'certain').length, list.filter((a) => a.certainty === 'possible').length];
@@ -63,9 +63,9 @@ export function buildReport(m: ProjectModel, scope?: string, options: Partial<Di
     add('sequence', { functionId: f.id }, `sequence_${f.name}`);
   });
   each('複雑な関数のフローチャート', fns.filter((f) => !f.isModule && f.complexity >= 4).sort((a, b) => b.complexity - a.complexity), (f) => add('activity', { functionId: f.id }, `flow_${f.name}`));
-  const globals = Object.values(m.variables).filter((v) => inScope(v.file, scope) && ['global', 'fileStatic', 'register'].includes(v.scope) && !v.aliasOf && m.accesses.some((a) => a.variableId === v.id));
+  const globals = Object.values(m.variables).filter((v) => inScope(v.file, scope) && ['global', 'fileStatic', 'register'].includes(v.scope) && !v.aliasOf && accessIndex(m).byVar.has(v.id));
   each('グローバル変数の読み書き図', globals, (v) => add('access', { variableId: v.id }, `access_${v.name}`));
-  each('ポインタ参照図', globals.filter((v) => m.accesses.some((a) => a.variableId === v.id && a.via === 'pointer') || m.pointsTo[v.id]), (v) => add('pointer', { variableId: v.id }, `pointer_${v.name}`));
+  each('ポインタ参照図', globals.filter((v) => accessIndex(m).byVar.get(v.id)!.some((a) => a.via === 'pointer') || m.pointsTo[v.id]), (v) => add('pointer', { variableId: v.id }, `pointer_${v.name}`));
   each('状態遷移図', globals.filter((v) => /state|mode|status|phase/i.test(v.name)), (v) => add('state', { variableId: v.id }, `state_${v.name}`));
 
   const fnRows = functionRows(m, scope), varRows = globalRows(m, scope);
