@@ -4,66 +4,89 @@ const NOT_NAMES = new Set(['if', 'for', 'while', 'switch', 'return', 'sizeof', '
 
 const blank = (s: string) => s.replace(/[^\r\n]/g, ' ');
 
-/** `name(` の後ろの括弧が閉じる位置まで(改行は保つ)を空白にする */
-function blankCalls(text: string, names: RegExp, seen: (index: number, body: string) => void): string {
-  let out = text;
+/**
+ * コメントと、文字列・文字定数の中身を空白にする(長さと改行は保つ)。
+ * キーワードや括弧を探すときはこちらを見る。
+ */
+function maskLiterals(text: string): string {
+  return text.replace(/\/\/(?:\\\r?\n|[^\r\n])*|\/\*[\s\S]*?(?:\*\/|$)|(["'])((?:\\[\s\S]|(?!\1)[^\\\r\n])*)\1/g,
+    (all: string, quote?: string, inner?: string) => (quote ? quote + blank(inner!) + quote : blank(all)));
+}
+
+const cut = (s: string, from: number, length: number) => s.slice(0, from) + blank(s.slice(from, from + length)) + s.slice(from + length);
+
+interface Source { text: string; code: string }
+
+/** `name(` の後ろの括弧が閉じる位置まで(改行は保つ)を空白にする。閉じていなければ残して unclosed に知らせる */
+function blankCalls(src: Source, names: RegExp, seen: (index: number, body: string) => void, unclosed: (index: number, name: string) => void): void {
+  const code = src.code;
   let m: RegExpExecArray | null;
   names.lastIndex = 0;
-  while ((m = names.exec(text))) {
+  while ((m = names.exec(code))) {
     let i = m.index + m[0].length;
-    while (/\s/.test(text[i] ?? '')) i++;
-    if (text[i] !== '(') continue;
+    while (/\s/.test(code[i] ?? '')) i++;
+    if (code[i] !== '(') continue;
     let depth = 0;
-    for (; i < text.length; i++) {
-      if (text[i] === '(') depth++;
-      else if (text[i] === ')' && --depth === 0) break;
+    for (; i < code.length; i++) {
+      if (code[i] === '(') depth++;
+      else if (code[i] === ')' && --depth === 0) break;
     }
-    const body = text.slice(m.index, i + 1);
-    seen(m.index, body);
-    out = out.slice(0, m.index) + blank(body) + out.slice(m.index + body.length);
-    names.lastIndex = m.index + body.length;
+    if (depth) { unclosed(m.index, m[0]); continue; }
+    const length = i + 1 - m.index;
+    seen(m.index, code.slice(m.index, i + 1));
+    src.text = cut(src.text, m.index, length);
+    src.code = cut(src.code, m.index, length);
+    names.lastIndex = i + 1;
   }
-  return out;
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-export function preprocessC(source: string, extraKeywords: string[] = []): { text: string; isrNames: string[] } {
+/** text: パースする本文 / code: text からコメント・文字列の中身も除いたもの(検索用) */
+export function preprocessC(source: string, extraKeywords: string[] = []): { text: string; code: string; isrNames: string[]; warnings: string[] } {
+  const src: Source = { text: source, code: maskLiterals(source) };
   const markers: number[] = [];
-  let text = blankCalls(source, /\b(__attribute__|__attribute|__declspec)\b/g, (i, body) => {
+  const warnings: string[] = [];
+  blankCalls(src, /\b(__attribute__|__attribute|__declspec)\b/g, (i, body) => {
     if (/\b(interrupt|__interrupt__|signal)\b/.test(body)) markers.push(i);
-  });
+  }, (i, name) => warnings.push(`${source.slice(0, i).split('\n').length}行目の ${name} の括弧が閉じていないため、そのまま解析します`));
+  const erase = (re: RegExp, seen?: (word: string, offset: number) => void) => {
+    for (const m of [...src.code.matchAll(re)]) {
+      seen?.(m[1] ?? m[0], m.index!);
+      src.text = cut(src.text, m.index!, m[0].length);
+      src.code = cut(src.code, m.index!, m[0].length);
+    }
+  };
   const words = [...DEFAULT_C_KEYWORDS, ...extraKeywords].filter(Boolean).map(esc);
-  const kw = new RegExp(`(?<![\\w])(${words.join('|')})(?![\\w])(\\s*\\[[^\\]\\n]*\\])?`, 'g');
-  text = text.replace(kw, (all: string, word: string, _sub: string, offset: number) => {
+  erase(new RegExp(`(?<![\\w])(${words.join('|')})(?![\\w])(\\s*\\[[^\\]\\n]*\\])?`, 'g'), (word, offset) => {
     if (word === '__interrupt' || word === '__irq') markers.push(offset);
-    return blank(all);
   });
   // IAR などの配置指定 `@ 0x1000` / `@ ".section"`
-  text = text.replace(/@\s*(0[xX][0-9a-fA-F]+[uUlL]*|\d+|"[^"\n]*"|\([^)\n]*\))(\.\d+)?/g, (m) => blank(m));
+  erase(/@\s*(?:0[xX][0-9a-fA-F]+[uUlL]*|\d+|"[^"\n]*"|\([^)\n]*\))(?:\.\d+)?/g);
+  const { text, code } = src;
 
   const isr = new Set<string>();
   const nameIn = (seg: string): string | undefined => {
-    const clean = seg.replace(/^\s*#.*$/gm, '').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    const clean = seg.replace(/^\s*#.*$/gm, '');
     for (const m of clean.matchAll(/([A-Za-z_]\w*)\s*\(/g)) if (!NOT_NAMES.has(m[1])) return m[1];
     return undefined;
   };
   const afterDecl = (from: number) => {
-    const rest = text.slice(from).replace(/^\s*#.*$/gm, '');
+    const rest = code.slice(from).replace(/^\s*#.*$/gm, '');
     const end = rest.search(/[{;]/);
     return nameIn(rest.slice(0, end < 0 ? rest.length : end));
   };
   for (const i of markers) {
     let start = i - 1;
-    while (start >= 0 && !';{}'.includes(text[start])) start--;
-    const end = text.slice(i).search(/[{;]/);
-    const name = nameIn(text.slice(start + 1, end < 0 ? text.length : i + end));
+    while (start >= 0 && !';{}'.includes(code[start])) start--;
+    const end = code.slice(i).search(/[{;]/);
+    const name = nameIn(code.slice(start + 1, end < 0 ? code.length : i + end));
     if (name) isr.add(name);
   }
-  for (const m of text.matchAll(/^[ \t]*#[ \t]*pragma[ \t]+(interrupt|INTERRUPT|vector)\b([^\n]*)$/gm)) {
+  for (const m of code.matchAll(/^[ \t]*#[ \t]*pragma[ \t]+(interrupt|INTERRUPT|vector)\b([^\n]*)$/gm)) {
     const arg = m[1] === 'vector' ? undefined : /^[ \t]*\(?[ \t]*([A-Za-z_]\w*)/.exec(m[2])?.[1];
     const name = arg ?? afterDecl(m.index! + m[0].length);
     if (name) isr.add(name);
   }
-  return { text, isrNames: [...isr] };
+  return { text, code, isrNames: [...isr], warnings };
 }
