@@ -4,6 +4,14 @@
   "description": "コードを静的解析して呼び出し関係・変数アクセス・ポインタ・UML を図にする(オフライン動作)",
   "version": "0.1.0",
   "publisher": "local",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chiguh28/code-atlas.git"
+  },
+  "homepage": "https://github.com/chiguh28/code-atlas#readme",
+  "bugs": {
+    "url": "https://github.com/chiguh28/code-atlas/issues"
+  },
   "private": true,
   "engines": {
     "vscode": "^1.100.0"
@@ -305,7 +313,7 @@
     "test:integration": "npm run build && node test/integration/run.mjs",
     "perf": "node scripts/perf.mjs",
     "vscode:prepublish": "node esbuild.mjs",
-    "package": "vsce package --no-dependencies --allow-missing-repository --skip-license"
+    "package": "vsce package --no-dependencies --skip-license"
   },
   "dependencies": {
     "mermaid": "^13.0.0",
