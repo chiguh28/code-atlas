@@ -21,13 +21,6 @@ function leaves(flows: Flow[]): boolean {
   if (last.k === 'jump') return last.type === 'return' || last.type === 'throw';
   return last.k === 'if' && leaves(last.then) && leaves(last.else);
 }
-/** その並びの後ろへ進まない(return / throw / break / continue) */
-export function exits(flows: Flow[]): boolean {
-  const last = flows.at(-1);
-  if (!last) return false;
-  if (last.k === 'jump') return last.type !== 'goto';
-  return last.k === 'if' && exits(last.then) && exits(last.else);
-}
 /** case の実際の流れ(break などで終わらなければ次の case の本体も続けて実行する) */
 function caseBodies(s: Switch): { label: string; body: Flow[] }[] {
   if (s.exclusive) return s.cases;
@@ -55,7 +48,7 @@ function interesting(m: ProjectModel, fnId: string, flows: Flow[], want?: (s: Fl
   });
 }
 
-export function walkCalls(m: ProjectModel, start: string, opts: Pick<DiagramOptions, 'maxDepth'>, v: Visitor, maxSteps: number, want?: (fnId: string, s: Flow) => boolean, enter?: (site: CallSite) => boolean): { truncated: boolean; depthCut: boolean } {
+export function walkCalls(m: ProjectModel, start: string, opts: Pick<DiagramOptions, 'maxDepth'> & { /** フォールスルーの本体を繰り返さない */ once?: boolean }, v: Visitor, maxSteps: number, want?: (fnId: string, s: Flow) => boolean, enter?: (site: CallSite) => boolean): { truncated: boolean; depthCut: boolean } {
   const idx = callIndex(m);
   let steps = 0, truncated = false, depthCut = false;
   const stack: string[] = [];
@@ -135,7 +128,7 @@ export function walkCalls(m: ProjectModel, start: string, opts: Pick<DiagramOpti
           case 'switch': {
             calls(s.calls);
             v.stmt?.(fnId, s);
-            const cases = caseBodies(s).filter((c) => interesting(m, fnId, c.body, shown));
+            const cases = (opts.once ? s.cases : caseBodies(s)).filter((c) => interesting(m, fnId, c.body, shown));
             if (!cases.length) break;
             v.open?.('alt', `${s.subject} == ${cases[0].label}`);
             cases.forEach((c, n) => { if (n) v.branch?.(`${s.subject} == ${c.label}`); list(c.body, true, after); });

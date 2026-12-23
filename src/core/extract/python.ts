@@ -1,5 +1,5 @@
 import { parse, type Node } from '../parser';
-import type { AccessKind, FileFacts, Flow, PExpr, Span } from '../model';
+import type { AccessKind, FileFacts, Flow, PExpr, Span, InnerCond } from '../model';
 import { emptyFacts } from '../model';
 import { field, named, snippet, spanOf, union, walkTree } from './common';
 import { MUTATORS, ScriptBase, selfRef, superRef } from './script';
@@ -55,10 +55,19 @@ class PyExtractor extends ScriptBase {
         return { k: 'none' };
       }
       case 'keyword_argument': return this.expr(field(n, 'value'), mode === 'none' ? 'read' : mode);
-      case 'boolean_operator': this.complexity++; return union(this.expr(field(n, 'left'), 'read'), this.expr(field(n, 'right'), 'read'));
-      case 'conditional_expression': this.complexity++; for (const c of named(n)) this.expr(c, 'read'); return { k: 'none' };
+      case 'boolean_operator': this.complexity++; this.ctx.innerCond(field(n, 'left'), field(n, 'right'), field(n, 'operator')?.text === 'and'); return union(this.expr(field(n, 'left'), 'read'), this.expr(field(n, 'right'), 'read'));
+      case 'conditional_expression': this.complexity++; this.ctx.innerCond(named(n)[1], named(n)[0], true, true); this.ctx.innerCond(named(n)[1], named(n)[2], false, true); for (const c of named(n)) this.expr(c, 'read'); return { k: 'none' };
       case 'for_in_clause': this.complexity++; this.expr(field(n, 'right'), 'read'); return { k: 'none' };
       case 'if_clause': this.complexity++; for (const c of named(n)) this.expr(c, 'read'); return { k: 'none' };
+      case 'as_pattern': {
+        const value = named(n)[0], alias = field(n, 'alias');
+        this.expr(value, 'read');
+        if (alias) {
+          this.target(alias, 'write', null);
+          this.ctx.stmtAssigns.push({ target: snippet(alias, 40), value: snippet(value, 40), at: spanOf(alias), from: spanOf(value) });
+        }
+        return { k: 'none' };
+      }
       case 'lambda': this.expr(field(n, 'body'), 'read'); return { k: 'none' };
       case 'assignment': case 'augmented_assignment': this.assignment(n); return { k: 'none' };
       case 'named_expression': this.expr(field(n, 'value'), 'read'); this.expr(field(n, 'name'), 'write'); return { k: 'none' };
@@ -136,13 +145,19 @@ class PyExtractor extends ScriptBase {
     if (!n) return [];
     return n.type === 'block' || n.type === 'module' ? named(n).flatMap((s) => this.stmt(s)) : this.stmt(n);
   }
-  private cond(n: Node | null): { text: string; calls: number[]; at?: Span } {
+  private cond(n: Node | null): { text: string; calls: number[]; at?: Span; inner?: InnerCond[] } {
     const r = this.ctx.collect(() => this.expr(n, 'read'), n);
-    return { text: snippet(n), calls: r.calls, at: r.at };
+    return { text: snippet(n), calls: r.calls, at: r.at, inner: r.inner };
   }
   private plain(n: Node, f: () => void): Flow[] {
     const r = this.ctx.collect(f, n);
-    return [{ k: 'stmt', text: snippet(n), line: n.startPosition.row, calls: r.calls, at: r.at, assigns: r.assigns }];
+    return [{ k: 'stmt', text: snippet(n), line: n.startPosition.row, calls: r.calls, at: r.at, inner: r.inner, assigns: r.assigns }];
+  }
+
+  /** for / while の else 節 */
+  private orElse(n: Node): Flow[] {
+    const alt = field(n, 'alternative');
+    return alt ? this.block(field(alt, 'body')) : [];
   }
 
   private stmt(n: Node, decorators: string[] = []): Flow[] {
@@ -171,9 +186,9 @@ class PyExtractor extends ScriptBase {
             this.complexity++;
             const cc = this.cond(field(a, 'condition'));
             const body = this.block(field(a, 'consequence'));
-            return [{ k: 'if', cond: cc.text, line: a.startPosition.row, calls: cc.calls, at: cc.at, then: body, else: build(i + 1) }];
+            return [{ k: 'if', cond: cc.text, line: a.startPosition.row, calls: cc.calls, at: cc.at, inner: cc.inner, then: body, else: build(i + 1) }];
           };
-          return [{ k: 'if' as const, cond: c.text, line, calls: c.calls, at: c.at, then, else: build(0) }];
+          return [{ k: 'if' as const, cond: c.text, line, calls: c.calls, at: c.at, inner: c.inner, then, else: build(0) }];
         });
       }
       case 'for_statement': {
@@ -181,14 +196,14 @@ class PyExtractor extends ScriptBase {
         return this.ctx.inContext('loop', () => {
           const right = field(n, 'right');
           const r = this.ctx.collect(() => { this.expr(right, 'read'); this.target(field(n, 'left')!, 'write', null); }, field(n, 'left'), right);
-          return [{ k: 'loop' as const, cond: `for ${snippet(field(n, 'left'), 30)} in ${snippet(right, 30)}`, line, calls: r.calls, at: r.at, body: this.block(field(n, 'body')) }];
+          return [{ k: 'loop' as const, cond: `for ${snippet(field(n, 'left'), 30)} in ${snippet(right, 30)}`, line, calls: r.calls, at: r.at, inner: r.inner, body: this.block(field(n, 'body')) }, ...this.orElse(n)];
         });
       }
       case 'while_statement': {
         this.complexity++;
         return this.ctx.inContext('loop', () => {
           const c = this.cond(field(n, 'condition'));
-          return [{ k: 'loop' as const, cond: c.text, line, calls: c.calls, at: c.at, body: this.block(field(n, 'body')) }];
+          return [{ k: 'loop' as const, cond: c.text, line, calls: c.calls, at: c.at, inner: c.inner, body: this.block(field(n, 'body')) }, ...this.orElse(n)];
         });
       }
       case 'try_statement': {
@@ -218,11 +233,11 @@ class PyExtractor extends ScriptBase {
           const label = named(c).filter((x) => x.type === 'case_pattern').map((x) => x.text).join(', ');
           return { label, body: this.ctx.inContext('branch', () => this.block(field(c, 'consequence'))) };
         });
-        return [{ k: 'switch', subject: subjects.map((s) => s.text).join(', '), line, calls: r.calls, at: r.at, cases, exclusive: true }];
+        return [{ k: 'switch', subject: subjects.map((s) => s.text).join(', '), line, calls: r.calls, at: r.at, inner: r.inner, cases, exclusive: true }];
       }
       case 'return_statement': case 'raise_statement': {
         const r = this.ctx.collect(() => { for (const c of named(n)) this.expr(c, 'read'); }, n);
-        return [{ k: 'jump', type: n.type === 'return_statement' ? 'return' : 'throw', text: snippet(n), line, calls: r.calls, at: r.at }];
+        return [{ k: 'jump', type: n.type === 'return_statement' ? 'return' : 'throw', text: snippet(n), line, calls: r.calls, at: r.at, inner: r.inner }];
       }
       case 'break_statement': return [{ k: 'jump', type: 'break', text: 'break', line, calls: [] }];
       case 'continue_statement': return [{ k: 'jump', type: 'continue', text: 'continue', line, calls: [] }];

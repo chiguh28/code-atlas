@@ -1,5 +1,5 @@
 import { parse, type Node } from '../parser';
-import type { ClassInfo, FieldInfo, FileFacts, Flow, PExpr, VariableInfo, AccessKind, FunctionInfo, Span } from '../model';
+import type { ClassInfo, FieldInfo, FileFacts, Flow, PExpr, VariableInfo, AccessKind, FunctionInfo, Span, InnerCond } from '../model';
 import { emptyFacts } from '../model';
 import { Ctx, field, named, snippet, spanOf, union, walkTree, locOf } from './common';
 import { preprocessC } from './c-preprocess';
@@ -150,6 +150,7 @@ class CExtractor {
         const lhs: PExpr = { k: 'var', name, id };
         const r = this.ctx.collect(() => this.expr(dec.value!, 'read'));
         this.ctx.stmtCalls.push(...r.calls);
+        this.ctx.stmtInner.push(...(r.inner ?? []));
         this.ctx.access(lhs, 'write', dec.nameNode);
         this.ctx.assign(lhs, r.value, n, 'init');
         this.ctx.stmtAssigns.push({ target: name, value: snippet(dec.value, 40), at: spanOf(dec.nameNode), from: spanOf(dec.value) });
@@ -199,13 +200,15 @@ class CExtractor {
       case 'unary_expression': this.expr(field(n, 'argument'), 'read'); return { k: 'none' };
       case 'binary_expression': {
         const op = field(n, 'operator')?.text ?? '';
-        if (op === '&&' || op === '||') this.complexity++;
+        if (op === '&&' || op === '||') { this.complexity++; this.ctx.innerCond(field(n, 'left'), field(n, 'right'), op === '&&'); }
         const l = this.expr(field(n, 'left'), 'read'), r = this.expr(field(n, 'right'), 'read');
         return op === '+' || op === '-' ? union(l, r) : { k: 'none' };
       }
       case 'conditional_expression': {
         this.complexity++;
         this.expr(field(n, 'condition'), 'read');
+        this.ctx.innerCond(field(n, 'condition'), field(n, 'consequence'), true, true);
+        this.ctx.innerCond(field(n, 'condition'), field(n, 'alternative'), false, true);
         return this.ctx.inContext('branch', () => union(this.expr(field(n, 'consequence'), 'read'), this.expr(field(n, 'alternative'), 'read')));
       }
       case 'comma_expression': this.expr(field(n, 'left'), 'read'); return this.expr(field(n, 'right'), 'read');
@@ -260,14 +263,14 @@ class CExtractor {
     }
   }
 
-  private cond(n: Node | null): { text: string; calls: number[]; at?: Span } {
+  private cond(n: Node | null): { text: string; calls: number[]; at?: Span; inner?: InnerCond[] } {
     const r = this.ctx.collect(() => this.expr(n, 'read'), n);
-    return { text: snippet(n, 60).replace(/^\((.*)\)$/, '$1'), calls: r.calls, at: r.at };
+    return { text: snippet(n, 60).replace(/^\((.*)\)$/, '$1'), calls: r.calls, at: r.at, inner: r.inner };
   }
 
   private plain(n: Node, f: () => void): Flow[] {
     const r = this.ctx.collect(f, n);
-    return [{ k: 'stmt', text: snippet(n), line: n.startPosition.row, calls: r.calls, at: r.at, assigns: r.assigns }];
+    return [{ k: 'stmt', text: snippet(n), line: n.startPosition.row, calls: r.calls, at: r.at, inner: r.inner, assigns: r.assigns }];
   }
 
   private stmt(n: Node): Flow[] {
@@ -283,7 +286,7 @@ class CExtractor {
         const c = this.cond(field(n, 'condition'));
         const alt = field(n, 'alternative');
         return this.ctx.inContext('branch', () => [{
-          k: 'if' as const, cond: c.text, line, calls: c.calls, at: c.at, then: this.flowOf(field(n, 'consequence')),
+          k: 'if' as const, cond: c.text, line, calls: c.calls, at: c.at, inner: c.inner, then: this.flowOf(field(n, 'consequence')),
           else: alt ? this.flowOf(alt.type === 'else_clause' ? named(alt)[0] ?? null : alt) : [],
         }]);
       }
@@ -291,7 +294,7 @@ class CExtractor {
         this.complexity++;
         return this.ctx.inContext('loop', () => {
           const c = this.cond(field(n, 'condition'));
-          return [{ k: 'loop' as const, cond: c.text, line, calls: c.calls, at: c.at, body: this.flowOf(field(n, 'body')), doWhile: n.type === 'do_statement' }];
+          return [{ k: 'loop' as const, cond: c.text, line, calls: c.calls, at: c.at, inner: c.inner, body: this.flowOf(field(n, 'body')), doWhile: n.type === 'do_statement' }];
         });
       }
       case 'for_statement': {
@@ -306,7 +309,7 @@ class CExtractor {
             const body = this.flowOf(field(n, 'body'));
             const upd = field(n, 'update');
             if (upd) body.push(...this.plain(upd, () => this.expr(upd, 'none')).map((s) => ({ ...s, update: true })));
-            return [{ k: 'loop', cond: cond ? c.text : '無限ループ', line, calls: c.calls, at: c.at, body }];
+            return [{ k: 'loop', cond: cond ? c.text : '無限ループ', line, calls: c.calls, at: c.at, inner: c.inner, body }];
           })];
         } finally {
           this.scopes.pop();
@@ -331,7 +334,7 @@ class CExtractor {
           }
           if (pending.length) cases.push({ label: pending.join(' / '), body: [] });
           this.scopes.pop();
-          return [{ k: 'switch' as const, subject: c.text, line, calls: c.calls, at: c.at, cases }];
+          return [{ k: 'switch' as const, subject: c.text, line, calls: c.calls, at: c.at, inner: c.inner, cases }];
         });
       }
       case 'return_statement': {
@@ -341,12 +344,15 @@ class CExtractor {
           const rhs = this.expr(value, 'read');
           this.ctx.assign({ k: 'var', name: '<ret>', id: `${this.ctx.fn}.<ret>` }, rhs, n, 'return');
         }, n);
-        return [{ k: 'jump', type: 'return', text: snippet(n).replace(/;$/, ''), line, calls: r.calls, at: r.at }];
+        return [{ k: 'jump', type: 'return', text: snippet(n).replace(/;$/, ''), line, calls: r.calls, at: r.at, inner: r.inner }];
       }
       case 'break_statement': return [{ k: 'jump', type: 'break', text: 'break', line, calls: [] }];
       case 'continue_statement': return [{ k: 'jump', type: 'continue', text: 'continue', line, calls: [] }];
       case 'goto_statement': return [{ k: 'jump', type: 'goto', text: snippet(n).replace(/;$/, ''), line, calls: [] }];
-      case 'labeled_statement': return named(n).slice(1).flatMap((s) => this.stmt(s));
+      case 'labeled_statement': {
+        const label = named(n)[0].text, [first, ...rest] = named(n).slice(1).flatMap((s) => this.stmt(s));
+        return [first ? { ...first, label } : { k: 'stmt', text: `${label}:`, line, calls: [], assigns: [], label }, ...rest];
+      }
       default: {
         // #if / #else の両側、および構文エラー回復ノード内の文を解析する
         if (/_statement$|^declaration$|^preproc_(if|ifdef|else|elif)|^ERROR$|^else_clause$/.test(n.type)) {

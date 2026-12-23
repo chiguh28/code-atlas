@@ -53,6 +53,9 @@ export function timingDiagram(m: ProjectModel, target: DiagramTarget, opts: Diag
     subtitle += ' / 変数の値と実行条件の元を、書き込みからさかのぼって表示';
     if (t.depth < opts.maxDepth) g.warnings.push(`図に収めるため、さかのぼる深さを ${opts.maxDepth} から ${t.depth} に減らしました`);
     if (t.beyond.length) g.warnings.push(`深さ ${t.depth} で止めたため、その先の変数は追っていません: ${t.beyond.slice(0, 10).map((k) => placeName(m, k)).join(', ')}${t.beyond.length > 10 ? ` ほか ${t.beyond.length - 10} 件` : ''}`);
+    if (t.limited) g.warnings.push('関係する呼び出しや引数が多いため、値と条件の元を途中までしか追っていません');
+    const name = m.variables[only].name;
+    g.warnings.push(...m.warnings.filter((w) => w.includes('関数形式マクロ') && new RegExp(`[ ,]${name.replace(/\W/g, '')}[ ,]`).test(w)).slice(0, 3));
     if (/\.[ch]$/i.test(m.variables[only].file)) {
       const lost = accessIndex(m).unresolved.filter((a) => writes(a) && /\.[ch]$/i.test(a.loc.file));
       if (lost.length) g.warnings.push(`行き先が未解決のポインタ書き込み ${lost.length} 件は、この図に含まれていません(${lost.slice(0, 5).map((a) => `${a.loc.file}:${a.loc.line + 1}`).join(', ')})`);

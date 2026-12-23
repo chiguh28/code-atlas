@@ -51,6 +51,8 @@ const sec = (t: number) => `${((performance.now() - t) / 1000).toFixed(2)} 秒`;
     ['読み書き図 g_counter', 'access', { variableId: id(m.variables, 'g_counter') }],
     ['ポインタ参照図 g_value_0', 'pointer', { variableId: id(m.variables, 'g_value_0') }],
     ['シーケンス図', 'sequence', { functionId: id(m.functions, 'main') }],
+    ['タイミング g_value_0(変数)', 'timing', { variableId: id(m.variables, 'g_value_0') }],
+    ['タイミング g_counter(9,000 か所で書く変数)', 'timing', { variableId: id(m.variables, 'g_counter') }],
   ] as const) {
     t = performance.now();
     buildDiagram(m, kind, target);

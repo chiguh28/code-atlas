@@ -58,6 +58,8 @@ extension.ts → diagrams/index.ts buildDiagram(model, kind, target, options) �
 
 ## 4. 知っておくとよいこと
 - Flow・Assign・実引数は、ソース上の範囲(`at` / `from`、model.ts の Span)を持つ。文とアクセスの対応は、この範囲に含まれるかで決める。抽出器で Flow を作るときは `ctx.collect(f, ノード)` に範囲を渡し、`at` を必ず入れる(抜けると逆追跡から漏れる)。
+- `&&` `||` `?:` は `ctx.innerCond` で Flow の `inner` に記録する。JS のコールバック本体は `(コールバック)` という loop の Flow になる。C の goto の飛び先は Flow の `label`。
+- 逆追跡は大きいコードで重くなりやすい。変えたら timing.test.ts の「規模」と `npm run perf` のタイミング2行を見る。
 - ノード id の記法: 構造体フィールドは `変数id::フィールド`、戻り値の受け皿は `<ret>`(pointer.ts の rootOf / fieldOf)。
 - ポインタ解析は作業リスト方式の Andersen 型。指し先は1ポインタ `MAX_TARGETS`(64)件まで。全ファイル分をまとめて解くので、1ファイルの更新でもリンクは全体をやり直す(約19万行で約2.6秒)。
 - `resolve` 系を直すと影響が広い。直したら単体テスト全部を回す。

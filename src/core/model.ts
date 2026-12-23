@@ -70,8 +70,10 @@ export interface RawCall {
 }
 /** at: 代入先の範囲 / from: 値の式の範囲 */
 export interface Assign { target: string; value: string; at?: Span; from?: Span }
+/** 式の中の分岐(&& || ?? と三項演算子)。body は at の条件のときだけ評価する。pick: 三項演算子の条件 */
+export interface InnerCond { at: Span; body: Span; text: string; pick?: boolean }
 /** at: 文(if・loop・switch は条件の式)の範囲 */
-export type Flow =
+export type Flow = { inner?: InnerCond[]; /** C の goto の飛び先 */ label?: string } & (
   /** update: for の更新式(continue もここを通る) */
   | { k: 'stmt'; text: string; line: number; calls: number[]; assigns: Assign[]; at?: Span; update?: boolean; /** 式だけの関数の本体(値を返す) */ returns?: boolean }
   | { k: 'if'; cond: string; line: number; calls: number[]; at?: Span; then: Flow[]; else: Flow[] }
@@ -79,7 +81,7 @@ export type Flow =
   /** exclusive: フォールスルーしない(Python の match) */
   | { k: 'switch'; subject: string; line: number; calls: number[]; at?: Span; cases: { label: string; body: Flow[] }[]; exclusive?: boolean }
   | { k: 'try'; line: number; body: Flow[]; handlers: { label: string; body: Flow[] }[]; final: Flow[] }
-  | { k: 'jump'; type: 'return' | 'break' | 'continue' | 'throw' | 'goto'; text: string; line: number; calls: number[]; at?: Span };
+  | { k: 'jump'; type: 'return' | 'break' | 'continue' | 'throw' | 'goto'; text: string; line: number; calls: number[]; at?: Span });
 
 export interface ImportInfo { module: string; names: { local: string; imported: string }[]; loc: Loc }
 
