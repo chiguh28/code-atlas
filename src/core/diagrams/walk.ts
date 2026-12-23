@@ -48,7 +48,7 @@ function interesting(m: ProjectModel, fnId: string, flows: Flow[], want?: (s: Fl
   });
 }
 
-export function walkCalls(m: ProjectModel, start: string, opts: DiagramOptions, v: Visitor, maxSteps: number, want?: (fnId: string, s: Flow) => boolean): { truncated: boolean; depthCut: boolean } {
+export function walkCalls(m: ProjectModel, start: string, opts: Pick<DiagramOptions, 'maxDepth'> & { /** フォールスルーの本体を繰り返さない */ once?: boolean }, v: Visitor, maxSteps: number, want?: (fnId: string, s: Flow) => boolean, enter?: (site: CallSite) => boolean): { truncated: boolean; depthCut: boolean } {
   const idx = callIndex(m);
   let steps = 0, truncated = false, depthCut = false;
   const stack: string[] = [];
@@ -59,7 +59,7 @@ export function walkCalls(m: ProjectModel, start: string, opts: DiagramOptions, 
     const calls = (indices: number[]) => {
       for (const i of indices) {
         if (steps >= maxSteps) { truncated = true; return; }
-        const sites = idx.bySite.get(`${file}:${i}`)?.filter((s) => s.callerId === fnId);
+        const sites = idx.bySite.get(`${file}:${i}`)?.filter((s) => s.callerId === fnId && (!enter || enter(s)));
         if (!sites?.length) continue;
         // 呼び出し先が複数ある場合は alt にする
         if (sites.length > 1) v.open?.('alt', `呼び出し先の候補 ${sites.length} 件`);
@@ -87,10 +87,11 @@ export function walkCalls(m: ProjectModel, start: string, opts: DiagramOptions, 
         // 後ろに処理があるときは、途中の return も図に出す
         const shown = after ? (x: Flow) => (x.k === 'jump' && (x.type === 'return' || x.type === 'throw')) || !!wanted?.(x) : wanted;
         switch (s.k) {
-          case 'stmt': v.stmt?.(fnId, s); calls(s.calls); break;
+          // 呼び出しは、その文の代入より先に動く
+          case 'stmt': calls(s.calls); v.stmt?.(fnId, s); break;
           case 'jump':
-            v.stmt?.(fnId, s);
             calls(s.calls);
+            v.stmt?.(fnId, s);
             if (nested && followed && (s.type === 'return' || s.type === 'throw')) v.exit?.(fnId, s.type);
             break;
           case 'if': {
@@ -116,9 +117,10 @@ export function walkCalls(m: ProjectModel, start: string, opts: DiagramOptions, 
             break;
           }
           case 'loop': {
-            if (!interesting(m, fnId, s.body, shown) && !s.calls.length) break;
+            if (!interesting(m, fnId, s.body, shown) && !s.calls.length && !wanted?.(s)) break;
             v.open?.('loop', s.cond);
             calls(s.calls);
+            v.stmt?.(fnId, s);
             list(s.body, true, after);
             v.close?.();
             break;
@@ -126,7 +128,7 @@ export function walkCalls(m: ProjectModel, start: string, opts: DiagramOptions, 
           case 'switch': {
             calls(s.calls);
             v.stmt?.(fnId, s);
-            const cases = caseBodies(s).filter((c) => interesting(m, fnId, c.body, shown));
+            const cases = (opts.once ? s.cases : caseBodies(s)).filter((c) => interesting(m, fnId, c.body, shown));
             if (!cases.length) break;
             v.open?.('alt', `${s.subject} == ${cases[0].label}`);
             cases.forEach((c, n) => { if (n) v.branch?.(`${s.subject} == ${c.label}`); list(c.body, true, after); });

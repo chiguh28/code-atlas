@@ -1,6 +1,8 @@
 /** 解析コアのデータ契約(docs/SPEC.md §3)。vscode に依存しない。 */
 export type Lang = 'c' | 'python' | 'js' | 'ts';
 export type Loc = { file: string; line: number; col: number; endLine: number; endCol: number };
+/** ソース上の範囲 [開始行, 開始列, 終了行, 終了列](0 始まり) */
+export type Span = [number, number, number, number];
 export type Certainty = 'certain' | 'possible' | 'unresolved';
 export type AccessKind = 'read' | 'write' | 'readwrite' | 'address';
 
@@ -24,7 +26,10 @@ export interface CallSite {
   via: 'direct' | 'functionPointer' | 'method' | 'callback'; certainty: Certainty; context: ('loop' | 'branch')[];
   /** 抽出時の呼び出し番号(同じ式から複数の候補が出る)。"file:index" */
   site: string;
+  /** 実引数の範囲(name はキーワード引数の名前) */
+  args?: ArgSpan[];
 }
+export interface ArgSpan { at: Span; name?: string }
 export interface Access {
   variableId: string; functionId?: string; kind: AccessKind; via: 'direct' | 'pointer' | 'macro';
   pointerPath?: string[]; certainty: Certainty; loc: Loc; field?: string;
@@ -58,20 +63,25 @@ export interface RawAccess { fn: string; expr: PExpr; kind: AccessKind; loc: Loc
 export interface RawAssign { fn: string; lhs: PExpr; rhs: PExpr; loc: Loc; via?: 'assign' | 'init' | 'return' }
 export interface RawCall {
   fn: string; callee: PExpr; name: string; args: PExpr[]; loc: Loc; order: number; context: ('loop' | 'branch')[];
+  argAt?: ArgSpan[];
   /** Python/JS/TS のメソッド呼び出し */
   recv?: { kind: 'self' | 'super' | 'module' | 'typed' | 'class' | 'unknown'; type?: string; name?: string };
   isNew?: boolean;
 }
-export interface Assign { target: string; value: string }
-export type Flow =
+/** at: 代入先の範囲 / from: 値の式の範囲 */
+export interface Assign { target: string; value: string; at?: Span; from?: Span }
+/** 式の中の分岐(&& || ?? と三項演算子)。body は at の条件のときだけ評価する。pick: 三項演算子の条件 */
+export interface InnerCond { at: Span; body: Span; text: string; pick?: boolean }
+/** at: 文(if・loop・switch は条件の式)の範囲 */
+export type Flow = { inner?: InnerCond[]; /** C の goto の飛び先 */ label?: string } & (
   /** update: for の更新式(continue もここを通る) */
-  | { k: 'stmt'; text: string; line: number; calls: number[]; assigns: Assign[]; update?: boolean }
-  | { k: 'if'; cond: string; line: number; calls: number[]; then: Flow[]; else: Flow[] }
-  | { k: 'loop'; cond: string; line: number; calls: number[]; body: Flow[]; doWhile?: boolean }
+  | { k: 'stmt'; text: string; line: number; calls: number[]; assigns: Assign[]; at?: Span; update?: boolean; /** 式だけの関数の本体(値を返す) */ returns?: boolean }
+  | { k: 'if'; cond: string; line: number; calls: number[]; at?: Span; then: Flow[]; else: Flow[] }
+  | { k: 'loop'; cond: string; line: number; calls: number[]; at?: Span; body: Flow[]; doWhile?: boolean }
   /** exclusive: フォールスルーしない(Python の match) */
-  | { k: 'switch'; subject: string; line: number; calls: number[]; cases: { label: string; body: Flow[] }[]; exclusive?: boolean }
+  | { k: 'switch'; subject: string; line: number; calls: number[]; at?: Span; cases: { label: string; body: Flow[] }[]; exclusive?: boolean }
   | { k: 'try'; line: number; body: Flow[]; handlers: { label: string; body: Flow[] }[]; final: Flow[] }
-  | { k: 'jump'; type: 'return' | 'break' | 'continue' | 'throw' | 'goto'; text: string; line: number; calls: number[] };
+  | { k: 'jump'; type: 'return' | 'break' | 'continue' | 'throw' | 'goto'; text: string; line: number; calls: number[]; at?: Span });
 
 export interface ImportInfo { module: string; names: { local: string; imported: string }[]; loc: Loc }
 
