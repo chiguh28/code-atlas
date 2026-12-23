@@ -40,7 +40,8 @@ extension.ts → diagrams/index.ts buildDiagram(model, kind, target, options) �
 | 「共有(競合の可能性)」の判定 | `diagrams/common.ts`: sharedState / contextsOf | review.test.ts |
 | シーケンス・コミュニケーション | `diagrams/sequence.ts`、たどり方は `diagrams/walk.ts`: walkCalls | review.test.ts |
 | フローチャート・状態遷移 | `diagrams/control.ts`: activityDiagram / stateDiagram | review.test.ts |
-| タイミング | `diagrams/timing.ts`(SVG は自前、Mermaid は gantt で近似) | diagrams.test.ts |
+| タイミングの見た目 | `diagrams/timing.ts`: timingDiagram(SVG は自前、Mermaid は gantt で近似)。関数が対象のときのたどり方は collectSteps | diagrams / timing |
+| 変数のタイミングのさかのぼり方 | `diagrams/backtrace.ts`: Tracer(items=文と条件 / sources=値の元 / expand=ローカル・引数の展開 / callConditions=呼び出し元の条件)、build(並べ方)、traceTiming(深さの自動調整)。仕様は SPEC §5.1 | timing.test.ts |
 | クラス・パッケージなど構造系 | `diagrams/structure.ts` | diagrams.test.ts |
 | 図の色・形・エスケープ・件数上限 | `diagrams/common.ts`: Graph / fnShape / escapeLabel / plainText | diagrams.test.ts |
 | 画面・PNG/SVG 化・画像コピー | `webview/main.ts`、HTML と CSP は `webview-html.ts` | browser/webview.test.ts |
@@ -56,6 +57,7 @@ extension.ts → diagrams/index.ts buildDiagram(model, kind, target, options) �
 7. 図のテストは文字列の有無でなく、`test/core/edges.ts` で辺の集合全体を比べる。
 
 ## 4. 知っておくとよいこと
+- Flow・Assign・実引数は、ソース上の範囲(`at` / `from`、model.ts の Span)を持つ。文とアクセスの対応は、この範囲に含まれるかで決める。抽出器で Flow を作るときは `ctx.collect(f, ノード)` に範囲を渡し、`at` を必ず入れる(抜けると逆追跡から漏れる)。
 - ノード id の記法: 構造体フィールドは `変数id::フィールド`、戻り値の受け皿は `<ret>`(pointer.ts の rootOf / fieldOf)。
 - ポインタ解析は作業リスト方式の Andersen 型。指し先は1ポインタ `MAX_TARGETS`(64)件まで。全ファイル分をまとめて解くので、1ファイルの更新でもリンクは全体をやり直す(約19万行で約2.6秒)。
 - `resolve` 系を直すと影響が広い。直したら単体テスト全部を回す。

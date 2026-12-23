@@ -1,9 +1,10 @@
 import type { Node } from '../parser';
-import type { AccessKind, Assign, FileFacts, Loc, PExpr, RawCall } from '../model';
+import type { AccessKind, Assign, FileFacts, Loc, PExpr, RawCall, Span } from '../model';
 
 export function locOf(file: string, n: Node): Loc {
   return { file, line: n.startPosition.row, col: n.startPosition.column, endLine: n.endPosition.row, endCol: n.endPosition.column };
 }
+export const spanOf = (from: Node, to: Node = from): Span => [from.startPosition.row, from.startPosition.column, to.endPosition.row, to.endPosition.column];
 export function snippet(n: Node | string | null | undefined, max = 60): string {
   if (!n) return '';
   const s = (typeof n === 'string' ? n : n.text).replace(/\s+/g, ' ').trim();
@@ -53,14 +54,14 @@ export class Ctx {
     this.stmtCalls.push(idx);
     return idx;
   }
-  /** f の間に発生した呼び出しと代入を集める */
-  collect<T>(f: () => T): { value: T; calls: number[]; assigns: Assign[] } {
+  /** f の間に発生した呼び出しと代入を集める。from〜to は対象の範囲 */
+  collect<T>(f: () => T, from?: Node | null, to?: Node | null): { value: T; calls: number[]; assigns: Assign[]; at?: Span } {
     const [c, a] = [this.stmtCalls, this.stmtAssigns];
     this.stmtCalls = [];
     this.stmtAssigns = [];
     try {
       const value = f();
-      return { value, calls: this.stmtCalls, assigns: this.stmtAssigns };
+      return { value, calls: this.stmtCalls, assigns: this.stmtAssigns, at: from ? spanOf(from, to ?? from) : undefined };
     } finally {
       this.stmtCalls = c;
       this.stmtAssigns = a;

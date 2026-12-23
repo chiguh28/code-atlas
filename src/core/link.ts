@@ -240,7 +240,7 @@ class Linker {
 
   private cCall(pa: PointerAnalysis, file: string, c: RawCall, index: number): void {
     const t = pa.callTargets(file, c);
-    const base = { callerId: c.fn, loc: c.loc, order: c.order, context: c.context, site: `${file}:${index}`, calleeText: c.name };
+    const base = { callerId: c.fn, loc: c.loc, order: c.order, context: c.context, site: `${file}:${index}`, calleeText: c.name, args: c.argAt };
     const isPointer = t.via === 'functionPointer' || c.callee.k !== 'var';
     if (t.ids.length) {
       const certainty: Certainty = t.ids.length === 1 && !t.unknown && !t.overflow ? 'certain' : 'possible';
@@ -395,7 +395,7 @@ class Linker {
   }
 
   private scriptCall(f: FileFacts, c: RawCall, index: number): void {
-    const base = { callerId: c.fn, loc: c.loc, order: c.order, context: c.context, site: `${f.file}:${index}`, calleeText: c.name };
+    const base = { callerId: c.fn, loc: c.loc, order: c.order, context: c.context, site: `${f.file}:${index}`, calleeText: c.name, args: c.argAt };
     const method = c.callee.k === 'member';
     const emit = (ids: string[], via: CallSite['via'], certainty: Certainty) => ids.forEach((calleeId) => this.model.calls.push({ ...base, calleeId, via, certainty }));
     const r = this.resolve(f.file, c.fn, c.callee);

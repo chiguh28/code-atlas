@@ -1,7 +1,7 @@
 import { parse, type Node } from '../parser';
-import type { AccessKind, ClassInfo, FileFacts, Flow, FunctionInfo, PExpr, VariableInfo } from '../model';
+import type { AccessKind, ClassInfo, FileFacts, Flow, FunctionInfo, PExpr, VariableInfo, Span } from '../model';
 import { emptyFacts } from '../model';
-import { field, named, snippet, union, walkTree } from './common';
+import { field, named, snippet, spanOf, union, walkTree } from './common';
 import { MUTATORS, ScriptBase, selfRef, superRef } from './script';
 import type { Grammar } from './languages';
 
@@ -130,8 +130,9 @@ class JsExtractor extends ScriptBase {
       if (callee.id && !this.facts.functions.some((x) => x.id === (callee as { id?: string }).id)) this.ctx.access(callee, 'read', f);
     } else callee = this.expr(f, 'read');
     const args = field(n, 'arguments');
-    const values = args ? (args.type === 'arguments' ? named(args) : [args]).map((a) => this.expr(a, 'read')) : [];
-    return { k: 'call', call: this.ctx.call({ callee, name: snippet(f, 40), args: values, isNew }, n) };
+    const list = args ? (args.type === 'arguments' ? named(args) : [args]) : [];
+    const values = list.map((a) => this.expr(a, 'read'));
+    return { k: 'call', call: this.ctx.call({ callee, name: snippet(f, 40), args: values, argAt: list.map((a) => ({ at: spanOf(a) })), isNew }, n) };
   }
 
   private assignment(n: Node): PExpr {
@@ -150,7 +151,7 @@ class JsExtractor extends ScriptBase {
       ? (this.patternNames(left).forEach((id) => this.expr(id, 'write')), { k: 'none' } as PExpr)
       : this.expr(left, augmented ? 'readwrite' : 'write');
     if (!augmented) this.ctx.assign(lhs, rhs, n);
-    this.ctx.stmtAssigns.push({ target: snippet(left, 40), value: augmented ? snippet(n, 40) : snippet(right, 40) });
+    this.ctx.stmtAssigns.push({ target: snippet(left, 40), value: augmented ? snippet(n, 40) : snippet(right, 40), at: spanOf(left), from: spanOf(right) });
     return lhs;
   }
   private varType(e: PExpr): string | undefined {
@@ -195,7 +196,7 @@ class JsExtractor extends ScriptBase {
           this.ctx.access(lhs, 'write', id);
           this.ctx.fn = fn;
           this.ctx.assign(lhs, rhs!, d, 'init');
-          this.ctx.stmtAssigns.push({ target: id.text, value: snippet(value, 40) });
+          this.ctx.stmtAssigns.push({ target: id.text, value: snippet(value, 40), at: spanOf(id), from: spanOf(value) });
         }
       }
       // const api = { start() {}, stop: () => {} }
@@ -217,13 +218,13 @@ class JsExtractor extends ScriptBase {
     this.scopes.pop();
     return out;
   }
-  private cond(n: Node | null): { text: string; calls: number[] } {
-    const r = this.ctx.collect(() => this.expr(n, 'read'));
-    return { text: snippet(n).replace(/^\((.*)\)$/, '$1'), calls: r.calls };
+  private cond(n: Node | null): { text: string; calls: number[]; at?: Span } {
+    const r = this.ctx.collect(() => this.expr(n, 'read'), n);
+    return { text: snippet(n).replace(/^\((.*)\)$/, '$1'), calls: r.calls, at: r.at };
   }
   private plain(n: Node, f: () => void): Flow[] {
-    const r = this.ctx.collect(f);
-    return [{ k: 'stmt', text: snippet(n), line: n.startPosition.row, calls: r.calls, assigns: r.assigns }];
+    const r = this.ctx.collect(f, n);
+    return [{ k: 'stmt', text: snippet(n), line: n.startPosition.row, calls: r.calls, at: r.at, assigns: r.assigns }];
   }
 
   private stmt(n: Node): Flow[] {
@@ -287,7 +288,7 @@ class JsExtractor extends ScriptBase {
         const c = this.cond(field(n, 'condition'));
         const alt = field(n, 'alternative');
         return this.ctx.inContext('branch', () => [{
-          k: 'if' as const, cond: c.text, line, calls: c.calls, then: this.block(field(n, 'consequence')),
+          k: 'if' as const, cond: c.text, line, calls: c.calls, at: c.at, then: this.block(field(n, 'consequence')),
           else: alt ? this.block(alt.type === 'else_clause' ? named(alt)[0] ?? null : alt) : [],
         }]);
       }
@@ -295,7 +296,7 @@ class JsExtractor extends ScriptBase {
         this.complexity++;
         return this.ctx.inContext('loop', () => {
           const c = this.cond(field(n, 'condition'));
-          return [{ k: 'loop' as const, cond: c.text, line, calls: c.calls, body: this.block(field(n, 'body')), doWhile: n.type === 'do_statement' }];
+          return [{ k: 'loop' as const, cond: c.text, line, calls: c.calls, at: c.at, body: this.block(field(n, 'body')), doWhile: n.type === 'do_statement' }];
         });
       case 'for_statement': {
         this.complexity++;
@@ -308,7 +309,7 @@ class JsExtractor extends ScriptBase {
           const body = this.block(field(n, 'body'));
           const upd = field(n, 'increment');
           if (upd) body.push(...this.plain(upd, () => this.expr(upd, 'none')).map((s) => ({ ...s, update: true })));
-          return { k: 'loop', cond: c.text.replace(/;$/, ''), line, calls: c.calls, body };
+          return { k: 'loop', cond: c.text.replace(/;$/, ''), line, calls: c.calls, at: c.at, body };
         });
         this.scopes.pop();
         return [...pre, loop];
@@ -318,8 +319,8 @@ class JsExtractor extends ScriptBase {
         this.scopes.push(new Map());
         const left = field(n, 'left')!, right = field(n, 'right');
         if (field(n, 'kind')) for (const id of this.patternNames(left)) this.scopes[this.scopes.length - 1].set(id.text, this.variable(id.text, id, { scope: 'local', ownerFunctionId: this.ctx.fn }, `${this.fnName}.${id.text}`).id);
-        const r = this.ctx.collect(() => { this.expr(right, 'read'); for (const id of this.patternNames(left)) this.expr(id, 'write'); });
-        const out: Flow = this.ctx.inContext('loop', () => ({ k: 'loop', cond: `for ${snippet(left, 30)} ${field(n, 'operator')?.text ?? 'of'} ${snippet(right, 30)}`, line, calls: r.calls, body: this.block(field(n, 'body')) }));
+        const r = this.ctx.collect(() => { this.expr(right, 'read'); for (const id of this.patternNames(left)) this.expr(id, 'write'); }, left, right);
+        const out: Flow = this.ctx.inContext('loop', () => ({ k: 'loop', cond: `for ${snippet(left, 30)} ${field(n, 'operator')?.text ?? 'of'} ${snippet(right, 30)}`, line, calls: r.calls, at: r.at, body: this.block(field(n, 'body')) }));
         this.scopes.pop();
         return [out];
       }
@@ -340,7 +341,7 @@ class JsExtractor extends ScriptBase {
           }
           if (pending.length) cases.push({ label: pending.join(' / '), body: [] });
           this.scopes.pop();
-          return [{ k: 'switch' as const, subject: c.text, line, calls: c.calls, cases }];
+          return [{ k: 'switch' as const, subject: c.text, line, calls: c.calls, at: c.at, cases }];
         });
       }
       case 'try_statement': {
@@ -360,8 +361,8 @@ class JsExtractor extends ScriptBase {
         return [{ k: 'try', line, body, handlers, final: fin ? this.block(field(fin, 'body')) : [] }];
       }
       case 'return_statement': case 'throw_statement': {
-        const r = this.ctx.collect(() => { for (const c of named(n)) this.expr(c, 'read'); });
-        return [{ k: 'jump', type: n.type === 'return_statement' ? 'return' : 'throw', text: snippet(n).replace(/;$/, ''), line, calls: r.calls }];
+        const r = this.ctx.collect(() => { for (const c of named(n)) this.expr(c, 'read'); }, n);
+        return [{ k: 'jump', type: n.type === 'return_statement' ? 'return' : 'throw', text: snippet(n).replace(/;$/, ''), line, calls: r.calls, at: r.at }];
       }
       case 'break_statement': return [{ k: 'jump', type: 'break', text: 'break', line, calls: [] }];
       case 'continue_statement': return [{ k: 'jump', type: 'continue', text: 'continue', line, calls: [] }];
@@ -408,7 +409,7 @@ class JsExtractor extends ScriptBase {
     }
     const body = field(n, 'body');
     if (body?.type === 'statement_block') this.facts.flows[fn.id] = this.block(body);
-    else if (body) this.facts.flows[fn.id] = [...this.plain(body, () => this.expr(body, 'read'))];
+    else if (body) this.facts.flows[fn.id] = this.plain(body, () => this.expr(body, 'read')).map((s) => ({ ...s, returns: true }));
     this.scopes = savedScopes;
     restore();
     return fn;
