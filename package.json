@@ -2,7 +2,8 @@
   "name": "code-atlas",
   "displayName": "Code Atlas",
   "description": "コードを静的解析して呼び出し関係・変数アクセス・ポインタ・UML を図にする(オフライン動作)",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "license": "MIT",
   "publisher": "local",
   "repository": {
     "type": "git",
@@ -313,7 +314,7 @@
     "test:integration": "npm run build && node test/integration/run.mjs",
     "perf": "node scripts/perf.mjs",
     "vscode:prepublish": "node esbuild.mjs",
-    "package": "vsce package --no-dependencies --skip-license"
+    "package": "vsce package --no-dependencies"
   },
   "dependencies": {
     "mermaid": "^13.0.0",

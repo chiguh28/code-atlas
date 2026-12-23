@@ -18,7 +18,7 @@
 コマンドラインで入れる場合:
 
 ```sh
-code --install-extension code-atlas-0.1.0.vsix
+code --install-extension code-atlas-0.1.1.vsix
 ```
 
 更新するときは、新しい `.vsix` を同じ手順で入れます(自動更新はありません)。
@@ -116,3 +116,7 @@ npm run package           # .vsix を作る
 言語を足すときは `src/core/extract/` に抽出器を1つ足し、`languages.ts` と `index.ts` の登録表に追加します。
 
 構成と変更箇所の探し方は [docs/HANDOFF.md](docs/HANDOFF.md)、仕様は [docs/SPEC.md](docs/SPEC.md) にあります。
+
+## ライセンス
+
+[MIT](LICENSE)。同梱ライブラリのライセンスは、拡張に含まれる表記ファイルを参照してください。
